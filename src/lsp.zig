@@ -45,6 +45,7 @@ pub const configs = [_]Config{
     .{ .name = "bash-language-server", .langs = &.{"Shell"}, .only = &.{ ".sh", ".bash", ".bashrc", ".profile", "PKGBUILD" }, .exe = "bash-language-server", .args = &.{"start"}, .zed = "bash-language-server/node_modules/.bin/bash-language-server" },
     .{ .name = "css-language-server", .langs = &.{"CSS"}, .exe = "vscode-css-language-server", .args = &.{"--stdio"}, .zed = "vscode-css-language-server/node_modules/.bin/vscode-css-language-server" },
     .{ .name = "html-language-server", .langs = &.{"HTML"}, .only = &.{ ".html", ".htm" }, .exe = "vscode-html-language-server", .args = &.{"--stdio"}, .zed = "vscode-css-language-server/node_modules/.bin/vscode-html-language-server" },
+    .{ .name = "svelte-language-server", .langs = &.{"Svelte"}, .exe = "svelteserver", .args = &.{"--stdio"}, .zed = "../extensions/work/svelte/node_modules/.bin/svelteserver" },
     .{ .name = "lua-language-server", .langs = &.{"Lua"}, .exe = "lua-language-server" },
 };
 
@@ -52,7 +53,7 @@ pub const configs = [_]Config{
 pub fn languageId(lang: []const u8, path: []const u8) []const u8 {
     const by_ending = [_][2][]const u8{ .{ ".tsx", "typescriptreact" }, .{ ".jsx", "javascriptreact" }, .{ ".scss", "scss" }, .{ ".less", "less" }, .{ ".jsonc", "jsonc" }, .{ ".cu", "cuda" } };
     for (by_ending) |e| if (std.mem.endsWith(u8, path, e[0])) return e[1];
-    const by_name = [_][2][]const u8{ .{ "Zig", "zig" }, .{ "Rust", "rust" }, .{ "C", "c" }, .{ "C++", "cpp" }, .{ "Go", "go" }, .{ "TypeScript", "typescript" }, .{ "JavaScript", "javascript" }, .{ "Python", "python" }, .{ "JSON", "json" }, .{ "YAML", "yaml" }, .{ "Shell", "shellscript" }, .{ "CSS", "css" }, .{ "HTML", "html" }, .{ "Lua", "lua" } };
+    const by_name = [_][2][]const u8{ .{ "Zig", "zig" }, .{ "Rust", "rust" }, .{ "C", "c" }, .{ "C++", "cpp" }, .{ "Go", "go" }, .{ "TypeScript", "typescript" }, .{ "JavaScript", "javascript" }, .{ "Python", "python" }, .{ "JSON", "json" }, .{ "YAML", "yaml" }, .{ "Shell", "shellscript" }, .{ "CSS", "css" }, .{ "HTML", "html" }, .{ "Lua", "lua" }, .{ "Svelte", "svelte" }, .{ "Vue", "vue" }, .{ "Astro", "astro" } };
     for (by_name) |e| if (std.mem.eql(u8, lang, e[0])) return e[1];
     return "plaintext";
 }
@@ -87,7 +88,7 @@ const Queue = struct {
     }
 };
 
-pub const Kind = enum { initialize, hover, hints, completion, resolve, late, signature, definition, references, format, rename, actions, action, other };
+pub const Kind = enum { symbols, all_symbols, marks, initialize, hover, hints, completion, resolve, late, signature, definition, references, format, rename, actions, action, other };
 /// Messages that a server may leave unread before it gets no more changes.
 pub const backlog_limit = 16 << 20;
 /// `{}`; an untyped empty literal would be written as `[]`.
@@ -542,7 +543,7 @@ pub const Client = struct {
             .capabilities = .{
                 .general = .{ .positionEncodings = &.{ "utf-8", "utf-16" } },
                 .window = .{ .workDoneProgress = true },
-                .workspace = .{ .configuration = true, .workspaceFolders = true, .workspaceEdit = .{ .documentChanges = true }, .inlayHint = .{ .refreshSupport = true }, .didChangeWatchedFiles = .{ .dynamicRegistration = offer, .relativePatternSupport = offer } },
+                .workspace = .{ .symbol = Empty{}, .configuration = true, .workspaceFolders = true, .workspaceEdit = .{ .documentChanges = true }, .inlayHint = .{ .refreshSupport = true }, .didChangeWatchedFiles = .{ .dynamicRegistration = offer, .relativePatternSupport = offer } },
                 .notebookDocument = .{ .synchronization = Empty{} },
                 .textDocument = .{
                     .signatureHelp = .{ .signatureInformation = .{ .documentationFormat = md, .activeParameterSupport = true, .parameterInformation = .{ .labelOffsetSupport = true } } },
@@ -552,6 +553,8 @@ pub const Client = struct {
                     .hover = .{ .contentFormat = md },
                     .definition = .{ .linkSupport = true },
                     .references = Empty{},
+                    .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
+                    .documentHighlight = Empty{},
                     .rename = Empty{},
                     .formatting = Empty{},
                     .inlayHint = Empty{},

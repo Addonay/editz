@@ -189,10 +189,10 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
     a.hit(b, .code);
     const total = rowCount(d);
     const digits: i32 = @intCast(@max(std.fmt.count("{d}", .{total}), 2));
-    a.gutter = digits + 3;
+    a.p.gutter = digits + 3;
     const head: i32 = 1;
     // The first column from which on all the others fit.
-    const place = b.w - a.gutter - 2;
+    const place = b.w - a.p.gutter - 2;
     var past = s.widths.items.len -| 1;
     var all: i32 = 0;
     for (s.widths.items) |w| all += @as(i32, w) + 3;
@@ -217,7 +217,7 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
         while (i > s.left) {
             i -= 1;
             if (i < s.widths.items.len) need += @as(i32, s.widths.items[i]) + 3;
-            if (need > b.w - a.gutter - 2) {
+            if (need > b.w - a.p.gutter - 2) {
                 s.left = @min(i + 1, now.col);
                 break;
             }
@@ -231,7 +231,7 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
     // Columns that fit.
     const Col = struct { i: usize, x: i32, w: i32 };
     var cols: std.ArrayList(Col) = .empty;
-    var x = b.x + a.gutter;
+    var x = b.x + a.p.gutter;
     for (s.widths.items[s.left..], s.left..) |w, i| {
         if (x + 4 > b.x + b.w - 1) break;
         cols.append(al, .{ .i = i, .x = x, .w = @min(@as(i32, w), b.x + b.w - 3 - x) }) catch return;
@@ -284,7 +284,7 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
         const line = f.bg.mix(f.fg, 0.09);
         for (cols.items) |c| {
             const r = a.px(.{ .x = c.x - 2, .y = b.y + head, .w = 1, .h = @intCast(last) });
-            a.shape(.guides, .{ .x = @round(r.x + a.text.cw / 2), .y = r.y, .w = 1, .h = r.h }, @splat(0), line);
+            a.shape(.guides, .{ .x = @round(r.x + a.p.text.cw / 2), .y = r.y, .w = 1, .h = r.h }, @splat(0), line);
         }
         for (1..last + 1) |n| {
             const r = a.px(.{ .x = b.x, .y = b.y + head + @as(i32, @intCast(n)), .w = right - b.x, .h = 1 });
@@ -292,7 +292,7 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
         }
     }
     if (total > h) a.addBar(.{ .of = .table }, a.column(b), false, d.top, total -| (h + first_row), @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(total)));
-    a.addBar(.{ .of = .table_x }, a.lane(.{ .x = b.x + a.gutter, .y = b.y + b.h - 1, .w = b.w - a.gutter - 1, .h = 1 }), true, s.left, past, @as(f32, @floatFromInt(place)) / @as(f32, @floatFromInt(@max(all, place + 1))));
+    a.addBar(.{ .of = .table_x }, a.lane(.{ .x = b.x + a.p.gutter, .y = b.y + b.h - 1, .w = b.w - a.p.gutter - 1, .h = 1 }), true, s.left, past, @as(f32, @floatFromInt(place)) / @as(f32, @floatFromInt(@max(all, place + 1))));
 }
 
 fn outline(a: *App, b: Box) void {
@@ -330,8 +330,47 @@ fn letters(buf: *[4]u8, i: usize) []const u8 {
     return buf[at..];
 }
 
+/// Why the cells of a row cannot be edited here. A row is a line; what goes on
+/// over several lines, or is not read to its end, would be torn apart.
+fn stuck(d: *const Doc, row: usize) ?[]const u8 {
+    if (!d.buf.settled(row)) return "Still counting the lines of this file, try again in a moment";
+    const start = d.buf.lineStart(row);
+    const end = d.lineEnd(row);
+    var tmp: [line_limit]u8 = undefined;
+    var split: [1024]Field = undefined;
+    if (end - start >= tmp.len or fields(d.buf.read(start, tmp[0 .. end - start]), d.table.comma, &split).len == split.len) return "This row is too long to edit here; use the text view";
+    if (end > 256 << 20) return "This far into a big file rows can only be edited in the text view";
+    // Quotes count at the start of a cell, up to the next single one.
+    var inside = false;
+    var fresh = true;
+    var p: usize = 0;
+    while (p < end) {
+        if (p == start and inside) break;
+        const all = d.buf.chunk(p);
+        if (all.len == 0) break;
+        const s = all[0..@min(all.len, if (p < start) start - p else end - p)];
+        var i: usize = 0;
+        while (i < s.len) {
+            if (inside) {
+                i = (std.mem.findScalarPos(u8, s, i, '"') orelse break) + 1;
+                // Of two in a row the second one opens it again.
+                inside = false;
+                fresh = true;
+                continue;
+            }
+            const c = s[i];
+            if (c == '"' and fresh) inside = true;
+            fresh = c == d.table.comma or c == '\n';
+            i += 1;
+        }
+        p += s.len;
+    }
+    return if (inside) "A cell here goes on over several lines; use the text view" else null;
+}
+
 fn edit(a: *App, d: *Doc, with: ?[]const u8) !void {
     const p = spot(d);
+    if (stuck(d, p.row)) |why| return a.say(true, "{s}", .{why});
     var tmp: [line_limit]u8 = undefined;
     const raw = d.buf.read(p.lo, tmp[0..@min(p.hi - p.lo, tmp.len)]);
     try d.table.input.set(a.gpa, with orelse plain(a.frame.allocator(), raw));
@@ -370,7 +409,7 @@ pub fn typed(a: *App, d: *Doc, s: []const u8) !void {
     if (d.table.editing) return d.table.input.insert(a.gpa, s);
     // Like any spreadsheet: typing replaces the cell.
     try edit(a, d, "");
-    try d.table.input.insert(a.gpa, s);
+    if (d.table.editing) try d.table.input.insert(a.gpa, s);
 }
 
 pub fn press(a: *App, d: *Doc, code: u21, mods: term.Mods) !bool {
@@ -401,7 +440,7 @@ pub fn press(a: *App, d: *Doc, code: u21, mods: term.Mods) !bool {
     }
     if (mods.alt or (mods.ctrl and code != key.home and code != key.end)) return false;
     const p = spot(d);
-    const page: usize = @intCast(@max(a.code.h - 3, 1));
+    const page: usize = @intCast(@max(a.p.code.h - 3, 1));
     const last = rowCount(d) - 1;
     switch (code) {
         key.up => go(d, p.row -| 1, p.col),
@@ -428,6 +467,7 @@ pub fn pasted(a: *App, d: *Doc, raw: []const u8) !void {
     const text = std.mem.trimEnd(u8, raw, "\r\n");
     if (d.table.editing) return d.table.input.insert(a.gpa, text);
     try edit(a, d, "");
+    if (!d.table.editing) return;
     try d.table.input.insert(a.gpa, text);
     try accept(a, d);
 }
@@ -444,6 +484,14 @@ pub fn where(a: *App, d: *Doc) []const u8 {
     const p = spot(d);
     var name: [4]u8 = undefined;
     return a.print("{s}{d}", .{ letters(&name, p.col), p.row + 1 });
+}
+
+test "cells over several lines are left alone" {
+    const t = std.testing;
+    const d = try @import("doc.zig").testDoc("a,b\n1,\"x\ny,\"\"z\",5\n2,\"q\"\"r\"\n3,5\" pipe\n4,ok\n", "a.csv");
+    defer d.destroy();
+    d.table.comma = ',';
+    for ([_]bool{ false, true, true, false, false, false }, 0..) |want, row| try t.expectEqual(want, stuck(d, row) != null);
 }
 
 test "fields and quotes" {

@@ -442,9 +442,21 @@ pub const Buffer = struct {
 
     /// Replace `size` bytes at each of the sorted offsets, in one pass.
     pub fn replaceMany(b: *Buffer, at: []const usize, size: usize, with: []const u8) !void {
-        std.debug.assert(with.len < piece_max);
-        if (b.chunks.items.len > 0 and piece_max - b.used < with.len) b.used = piece_max;
-        const text = if (with.len > 0) b.stash(with) else "";
+        return b.replaceEach(at, &.{}, size, &.{with});
+    }
+    /// The same with a size and a text for each place, if there are as many.
+    pub fn replaceEach(b: *Buffer, at: []const usize, sizes: []const u32, same_size: usize, with: []const []const u8) !void {
+        // One text for all is kept once.
+        var shared: std.ArrayList([]const u8) = .empty;
+        defer shared.deinit(b.gpa);
+        if (with.len == 1) {
+            var rest = with[0];
+            while (rest.len > 0) {
+                const got = b.stash(rest);
+                try shared.append(b.gpa, got);
+                rest = rest[got.len..];
+            }
+        }
         var out: std.ArrayList([]const u8) = .empty;
         defer out.deinit(b.gpa);
         const old = try b.pieces(b.gpa);
@@ -465,7 +477,15 @@ pub const Buffer = struct {
                 }
             }
             if (m == at.len) break;
-            if (text.len > 0) try out.append(b.gpa, text);
+            if (with.len == 1) try out.appendSlice(b.gpa, shared.items) else {
+                var rest = with[m];
+                while (rest.len > 0) {
+                    const got = b.stash(rest);
+                    try out.append(b.gpa, got);
+                    rest = rest[got.len..];
+                }
+            }
+            const size = if (sizes.len > 0) sizes[m] else same_size;
             var skip = size;
             while (skip > 0) {
                 const n = @min(old[i].len - off, skip);
@@ -497,6 +517,19 @@ pub const Buffer = struct {
 
     pub fn len(b: *const Buffer) usize {
         return if (b.root) |n| n.bytes else 0;
+    }
+
+    /// Whether the end of a line is known. In files that are still being
+    /// counted it is not, past what has been counted.
+    pub fn settled(b: *const Buffer, line: usize) bool {
+        return !b.indexing() or line < b.breaks();
+    }
+    fn breaks(b: *const Buffer) usize {
+        return if (b.root) |r| @intCast(r.lines) else 0;
+    }
+    /// Where the next line starts; null on the last one. Only for settled lines.
+    pub fn after(b: *const Buffer, line: usize) ?usize {
+        return if (line < b.breaks()) b.lineStart(line + 1) else null;
     }
 
     /// Lines that can be shown. While counting, the unfinished tail is left out.

@@ -45,10 +45,15 @@ under Settings, Keymap.
 | `F2` / `Alt+Shift+F` / `Alt+K` | rename symbol / format / documentation |
 | `F8`, `Shift+F8` / `Alt+P` / `Alt+Shift+H` | next, previous problem / list problems / inlay hints |
 | `Alt+G` / `Alt+C` / `F7` | git panel / changes in this file / next change |
+| `Alt+Shift+Z` / `Ctrl+\` | wrap long lines in this file / split right |
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | fold / unfold |
 | `Alt+Z` / `Alt+Shift+G` / `Alt+Shift+C` | restore committed text / commit / branches |
 | `Alt+=`, `Alt+-`, `Alt+0` | code bigger, smaller, the terminal's size |
 | `Alt+N` / `Alt+Shift+N` | new file / folder in the sidebar's folder |
-| `Ctrl+Space` / `Ctrl+Shift+Space` / `Ctrl+.` | suggestions / parameters / code actions |
+| `Alt+/` / `Alt+Shift+/` / `Ctrl+.` | suggestions / parameters / code actions |
+| `Ctrl+Space` / `Ctrl+Shift+Space` / `Alt+R` | run this file / the project / show the output |
+| `Alt+O` (or `Ctrl+Shift+O`) / `Ctrl+T` | go to a symbol in the file / in the project |
+| ``Ctrl+` `` or `Ctrl+Tab` | recent tabs; letting go of `Ctrl` chooses |
 | `Ctrl+Shift+V` or `Alt+Shift+V` | preview Markdown, HTML and pictures, and back |
 | `Alt+V` | a table or notebook as text, and back |
 
@@ -64,10 +69,28 @@ The sidebar also changes sides when you drag its header or use its button in the
 status bar; drag its edge to resize it. Right-click files, tabs, code, cells and tables for a menu; in
 the sidebar `F2` renames and `Delete` moves to the trash.
 
+## Splits and folding
+
+Drag a tab or a file from the sidebar to an edge of the editor to split it there, or
+use the split commands in the list. The same file can be open on both sides, with its
+own cursors, folds and place in each. Drag the line between two parts to resize them.
+
+The arrows beside the line numbers fold a block; `⋯` opens it again. A click on a file
+in the sidebar opens it in a tab with an italic name that the next one takes over; editing it
+or a double click keeps it.
+
 Every view scrolls with the wheel or a touchpad. What is wider than its place
 (code, diffs, tables, notebook cells and their outputs) also moves sideways: with a
 sideways wheel or touchpad, `Shift` and the wheel, or the bar at its bottom. All
 scrollbars can be dragged.
+
+## Running
+
+`Ctrl+Space` runs Zig, Rust, JavaScript, TypeScript, Python, Go and shell files;
+`Ctrl+Shift+Space` does `zig build run` or `cargo run`. Files with changes that
+belong to the program are saved first, notes and Markdown are not, and nothing runs when saving
+fails. Places in the output, such as `main.zig:3:6`, can be clicked. In files that
+cannot run, both keys show suggestions and parameters.
 
 ## Language servers
 
@@ -81,7 +104,8 @@ servers by themselves within a few seconds.
 
 ## Tables and notebooks
 
-CSV and TSV files open as tables. Type to replace a cell, `Enter` to edit it.
+CSV and TSV files open as tables. Type to replace a cell, `Enter` to edit it. Each line
+is a row, so cells that go on over several lines can only be edited in the text view (`Alt+V`).
 
 Notebooks open as cells. `Shift+Enter` runs a cell and goes on, `Alt+Enter` stays
 (Ghostty keeps `Ctrl+Enter`), and so does the button beside it. `Enter` edits, `Escape` leaves the cell, and then
@@ -92,7 +116,25 @@ were not touched keep their exact text in the file.
 
 HTML output shows its text, lists and tables, without styles or scripts.
 
+## Syntax colours
+
+The colours come from editz itself (`src/syntax.zig`), with no library and no grammar files.
+Zig, Rust, C and C++, Python, JavaScript and TypeScript with JSX, HTML, CSS, Svelte, JSON,
+TOML, YAML, shell and Markdown are read with care: strings with code inside, regular
+expressions, tags in code, texts over many lines. Go, SQL, Lua, Java, Ruby, Vue, Astro and some
+others get words, strings, numbers and comments. A block of code in Markdown has the colours of
+its own language.
+
 ## Previews
+
+Markdown is read by the rules of CommonMark (`src/markdown.zig`), with GitHub's tables, task
+lists, alerts (`> [!NOTE]`) and footnotes, and `==marked==` text. Equations are shown as they
+are written.
+
+PDF files show all their pages below each other. The arrows left and right go from page to
+page, `Alt+=`, `Alt+-` and `Alt+0` (or `Ctrl` and the wheel) zoom, and `Alt+Shift+0`
+fits the width again. They are drawn by `pdftoppm` and
+`pdfinfo` (poppler-utils), and read again when the file changes.
 
 SVG, JPEG, WebP, GIF and other pictures are turned into PNG by ImageMagick
 (`magick`); without it only PNG and plain SVG files show. Pictures and badges
@@ -133,6 +175,9 @@ keybind = ctrl+shift+arrow_up=unbind
 keybind = ctrl+shift+arrow_down=unbind
 keybind = ctrl+enter=unbind
 keybind = ctrl+shift+enter=unbind
+keybind = ctrl+tab=unbind
+keybind = ctrl+shift+tab=unbind
+keybind = ctrl+shift+o=unbind
 ```
 
 Ghostty uses `Shift+Home` and `Shift+End` itself. To select with them here, add
@@ -150,6 +195,6 @@ If the editor is told to quit (SIGTERM, closed terminal), unsaved work goes to
 
 ## Not there
 
-Tree-sitter, word wrap, splits, regex search, a terminal, debugging, scripts and
-widgets in notebook output, notebook kernels other than Python, find across cells
-in notebooks, and sorting tables.
+Tree-sitter, a terminal, debugging, staging parts of a file, rows of a table that go on
+over several lines, scripts and widgets in notebook output, notebook kernels other
+than Python, and sorting tables.

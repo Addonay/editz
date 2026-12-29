@@ -104,6 +104,18 @@ pub fn open(a: *App, page: Page) !void {
     try show(a, page);
 }
 
+/// Open at the keys of a command, ready for new ones.
+pub fn changeKey(a: *App, c: ui.Cmd) !void {
+    try open(a, .keymap);
+    const p = &a.panel;
+    for (p.entries.items, 0..) |e, i| if (e == .key and ui.commands[e.key].cmd == c) {
+        p.row = i;
+        p.follow = true;
+        p.recording = e.key;
+        p.draft = null;
+    };
+}
+
 pub fn close(a: *App) !void {
     try enterNumber(a);
     a.panel.recording = null;

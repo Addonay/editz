@@ -11,6 +11,8 @@ pub const Project = struct {
     at: i64 = 0,
     active: usize = 0,
     files: []const File = &.{},
+    /// How they were arranged, when there was more than one view.
+    views: ?@import("panes.zig").Saved = null,
 };
 
 const limit = 100;
@@ -34,9 +36,22 @@ pub fn remember(gpa: Allocator, io: Io, path: []const u8, p: Project, keep_files
             if (keep_files) {
                 out.items[0].files = old.files;
                 out.items[0].active = old.active;
+                out.items[0].views = old.views;
             }
         } else if (out.items.len < limit) try out.append(a, old);
     }
+    var w: Io.Writer.Allocating = .init(a);
+    try std.json.Stringify.value(out.items, .{ .whitespace = .indent_1 }, &w.writer);
+    try replaceFile(gpa, io, path, w.written());
+}
+
+/// Take a project off the list.
+pub fn forget(gpa: Allocator, io: Io, path: []const u8, project: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList(Project) = .empty;
+    for (load(a, io, path)) |p| if (!std.mem.eql(u8, p.path, project)) try out.append(a, p);
     var w: Io.Writer.Allocating = .init(a);
     try std.json.Stringify.value(out.items, .{ .whitespace = .indent_1 }, &w.writer);
     try replaceFile(gpa, io, path, w.written());
@@ -59,4 +74,6 @@ test "recent projects" {
     try t.expectEqual(2, l.len);
     try t.expectEqualStrings("/a", l[0].path);
     try t.expectEqual(7, l[0].files[0].line);
+    try forget(t.allocator, t.io, path, "/a");
+    try t.expectEqual(1, load(arena.allocator(), t.io, path).len);
 }

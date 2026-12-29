@@ -15,7 +15,7 @@ pub const Entry = struct {
     staged: enum { no, partly, yes },
 };
 pub const Hunk = struct { a0: usize, a1: usize, b0: usize, b1: usize };
-pub const Author = struct { name: []const u8 = "", time: i64 = 0, summary: []const u8 = "", id: []const u8 = "" };
+pub const Author = struct { name: []const u8 = "", time: i64 = 0, summary: []const u8 = "", id: []const u8 = "", mail: []const u8 = "", edge: bool = false };
 pub const Blame = struct {
     arena: std.heap.ArenaAllocator,
     authors: []const Author,
@@ -51,7 +51,7 @@ pub const File = struct {
     }
 };
 
-pub const Kind = enum { top, status, base, blame, branches, action };
+pub const Kind = enum { top, status, base, blame, branches, message, patch, action };
 pub const Job = struct {
     next: ?*Job = null,
     arena: std.heap.ArenaAllocator,
@@ -290,6 +290,7 @@ pub const Repo = struct {
                 while (it.next()) |l| if (!std.mem.endsWith(u8, l, "/HEAD")) try r.branches.append(r.gpa, try al.dupe(u8, l));
                 return true;
             },
+            .message, .patch => return true,
             .action => {
                 r.stale = true;
                 return true;
@@ -575,6 +576,10 @@ pub fn parseBlame(gpa: Allocator, out: []const u8) !Blame {
             now = e.value_ptr.*;
         } else if (std.mem.startsWith(u8, l, "author ")) {
             authors.items[now].name = try al.dupe(u8, l[7..]);
+        } else if (std.mem.startsWith(u8, l, "author-mail ")) {
+            authors.items[now].mail = try al.dupe(u8, l[12..]);
+        } else if (std.mem.eql(u8, l, "boundary")) {
+            authors.items[now].edge = true;
         } else if (std.mem.startsWith(u8, l, "author-time ")) {
             authors.items[now].time = std.fmt.parseInt(i64, l[12..], 10) catch 0;
         } else if (std.mem.startsWith(u8, l, "summary ")) {
@@ -582,6 +587,25 @@ pub fn parseBlame(gpa: Allocator, out: []const u8) !Blame {
         }
     }
     return .{ .arena = arena, .authors = authors.items, .lines = lines.items };
+}
+
+/// `22 minutes ago`
+pub fn ago(buf: *[32]u8, seconds: i64, now: i64) []const u8 {
+    const s: u64 = @intCast(@max(now - seconds, 0));
+    if (s < 60) return "just now";
+    const steps = [_]struct { u64, []const u8 }{ .{ 60, "minute" }, .{ 3600, "hour" }, .{ 86400, "day" }, .{ 7 * 86400, "week" }, .{ 2629800, "month" }, .{ 31557600, "year" } };
+    var i: usize = steps.len - 1;
+    while (s < steps[i][0]) i -= 1;
+    const n = s / steps[i][0];
+    return std.fmt.bufPrint(buf, "{d} {s}{s} ago", .{ n, steps[i][1], if (n == 1) "" else "s" }) catch "";
+}
+test "times gone by" {
+    var buf: [32]u8 = undefined;
+    const t = std.testing;
+    try t.expectEqualStrings("just now", ago(&buf, 100, 90));
+    try t.expectEqualStrings("1 minute ago", ago(&buf, 0, 119));
+    try t.expectEqualStrings("22 minutes ago", ago(&buf, 0, 22 * 60 + 5));
+    try t.expectEqualStrings("2 years ago", ago(&buf, 0, 2 * 31557600));
 }
 
 /// `12 Dec 2026`

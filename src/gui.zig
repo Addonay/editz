@@ -280,9 +280,12 @@ pub const Gui = struct {
     }
     /// A floating surface: shadow, edge, fill.
     pub fn surface(g: *Gui, a: *App, r: Rect, radius: f32) void {
+        g.surfaceOf(a, r, radius, a.th.pop);
+    }
+    pub fn surfaceOf(g: *Gui, a: *App, r: Rect, radius: f32, fill: Color) void {
         const drop: Rect = .{ .x = r.x, .y = r.y + radius * 0.6, .w = r.w, .h = r.h };
         g.add(.{ .clip = g.clip, .what = .{ .shape = .{ .rect = drop, .radii = @splat(radius), .color = Color.hex(0).alpha(if (a.th.dark) 0.5 else 0.2), .blur = radius * 2.5 } } });
-        g.box(r, radius, a.th.border, a.th.pop);
+        g.box(r, radius, a.th.border, fill);
     }
     pub fn hit(g: *Gui, r: Rect, act: ui.Act) void {
         // Only what can be seen can be clicked.

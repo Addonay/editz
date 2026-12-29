@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const text = @import("text.zig");
 const syntax = @import("syntax.zig");
 const term = @import("term.zig");
+const rows = @import("rows.zig");
 const Buffer = text.Buffer;
 
 /// Bigger files are memory mapped, counted and saved in the background.
@@ -75,8 +76,31 @@ const Stamp = struct { mtime: i96, size: u64, inode: u64 };
 
 pub const Motion = enum { left, right, up, down, word_left, word_right, home, end, page_up, page_down, start, finish };
 
+/// How a file is seen in one of several places that show it.
+const Seat = struct {
+    slot: u32,
+    sels: std.ArrayList(Sel) = .empty,
+    folds: std.ArrayList(rows.Fold) = .empty,
+    starts: rows.Starts = .{},
+    /// Where the first line starts, so that edits elsewhere do not move it.
+    at: usize = 0,
+    primary: usize,
+    skip: usize,
+    left: usize,
+    wrap: usize,
+    wrapped: ?bool,
+    view: View,
+    view_top: usize,
+    view_left: usize,
+    reveal: @FieldType(Doc, "reveal"),
+    seek: bool,
+};
+
 pub const Doc = struct {
     gpa: Allocator,
+    /// The view that `sels`, `top` and so on are of now, and the others.
+    seat_of: u32 = 0,
+    seats: std.ArrayList(Seat) = .empty,
     io: Io,
     /// Absolute; null until first saved.
     path: ?[]u8 = null,
@@ -88,6 +112,16 @@ pub const Doc = struct {
     /// First visible line and column.
     top: usize = 0,
     left: usize = 0,
+    /// Rows of the first line that are above the view.
+    skip: usize = 0,
+    /// Hidden blocks, in order; one can be inside another.
+    folds: std.ArrayList(rows.Fold) = .empty,
+    /// Lines go on below when they are wider than this; 0 for never.
+    wrap: usize = 0,
+    /// The reader's own choice about that.
+    wrapped: ?bool = null,
+    /// The first row of each line while lines are wrapped, and what for.
+    starts: rows.Starts = .{},
     reveal: enum { no, yes, center } = .no,
 
     undos: std.ArrayList(State) = .empty,
@@ -105,6 +139,8 @@ pub const Doc = struct {
     indent: usize = 4,
     crlf: bool = false,
     binary: bool = false,
+    is_pdf: bool = false,
+    pdf: ?*@import("pdf.zig").File = null,
     /// Pixel size, when the file is a picture to show rather than text.
     image: ?[2]u32 = null,
     stamp: ?Stamp = null,
@@ -257,15 +293,100 @@ pub const Doc = struct {
     /// The view that suits the file.
     pub fn home(d: *const Doc) View {
         if (d.image != null) return .text;
+        if (d.is_pdf) return .preview;
         if (d.binary) return if (@import("pictures.zig").kindOf(d.name())) |k| (if (k != .png and d.buf.len() < 48 << 20) .preview else .text) else .text;
         if (prefs.tables and @import("table.zig").wanted(d.name())) return .table;
         if (prefs.notebooks and d.buf.len() < 64 << 20 and @import("notebook.zig").wanted(d.name())) return .notebook;
         return .text;
     }
 
+    /// Take the place and cursors of view `slot`. A new one starts out like
+    /// the one before it.
+    pub fn sit(d: *Doc, slot: u32) void {
+        if (d.seat_of == slot) return;
+        if (d.seat_of == 0) {
+            d.seat_of = slot;
+            return;
+        }
+        d.trySit(slot) catch {}; // both go on sharing one place
+    }
+    fn trySit(d: *Doc, slot: u32) !void {
+        const gpa = d.gpa;
+        var s: Seat = .{ .slot = d.seat_of, .primary = d.primary, .at = d.buf.lineStart(@min(d.top, d.buf.lineCount() - 1)), .skip = d.skip, .left = d.left, .wrap = d.wrap, .wrapped = d.wrapped, .view = d.view, .view_top = d.view_top, .view_left = d.view_left, .reveal = d.reveal, .seek = d.view_seek };
+        const i = for (d.seats.items, 0..) |x, k| {
+            if (x.slot == slot) break k;
+        } else {
+            errdefer s.sels.deinit(gpa);
+            errdefer s.folds.deinit(gpa);
+            try s.sels.appendSlice(gpa, d.sels.items);
+            try s.folds.appendSlice(gpa, d.folds.items);
+            // Both begin with the same thing to scroll to.
+            try d.seats.append(gpa, s);
+            std.mem.swap(rows.Starts, &d.starts, &d.seats.items[d.seats.items.len - 1].starts);
+            d.seat_of = slot;
+            return;
+        };
+        const x = &d.seats.items[i];
+        std.mem.swap(Seat, &s, x);
+        std.mem.swap(std.ArrayList(Sel), &x.sels, &d.sels);
+        std.mem.swap(std.ArrayList(rows.Fold), &x.folds, &d.folds);
+        // `s` now holds what was kept for this view.
+        std.mem.swap(std.ArrayList(Sel), &s.sels, &d.sels);
+        std.mem.swap(std.ArrayList(rows.Fold), &s.folds, &d.folds);
+        std.mem.swap(rows.Starts, &x.starts, &d.starts);
+        std.mem.swap(rows.Starts, &s.starts, &d.starts);
+        s.sels.deinit(gpa);
+        s.folds.deinit(gpa);
+        for (d.sels.items) |*q| q.* = .{ .anchor = @min(q.anchor, d.buf.len()), .head = @min(q.head, d.buf.len()) };
+        d.primary = @min(s.primary, d.sels.items.len - 1);
+        d.normalize();
+        d.top = d.buf.lineOf(@min(s.at, d.buf.len()));
+        d.skip = s.skip;
+        d.left = s.left;
+        d.wrap = s.wrap;
+        d.wrapped = s.wrapped;
+        d.view = s.view;
+        d.view_top = s.view_top;
+        d.view_left = s.view_left;
+        d.reveal = s.reveal;
+        d.view_seek = s.seek;
+        d.seat_of = slot;
+    }
+    /// That view is gone.
+    pub fn unseat(d: *Doc, slot: u32) void {
+        if (d.seat_of == slot) {
+            if (d.seats.items.len == 0) {
+                d.seat_of = 0;
+                return;
+            }
+            d.sit(d.seats.items[0].slot);
+        }
+        for (d.seats.items, 0..) |*x, i| if (x.slot == slot) {
+            x.sels.deinit(d.gpa);
+            x.folds.deinit(d.gpa);
+            _ = d.seats.swapRemove(i);
+            return;
+        };
+    }
+    fn followSeats(d: *Doc, edits: []const Edit) void {
+        for (d.seats.items) |*x| {
+            for (x.sels.items) |*s| s.* = .{ .anchor = follow(edits, s.anchor), .head = follow(edits, s.head) };
+            rows.follow(&x.folds, edits);
+            // Text put in at the very start of the first line goes below it.
+            if (edits[0].lo != x.at) x.at = follow(edits, x.at);
+        }
+    }
+
     pub fn destroy(d: *Doc) void {
         const gpa = d.gpa;
+        for (d.seats.items) |*x| {
+            x.sels.deinit(gpa);
+            x.folds.deinit(gpa);
+            x.starts.list.deinit(gpa);
+        }
+        d.seats.deinit(gpa);
         if (d.note) |n| n.destroy();
+        if (d.pdf) |f| f.destroy();
         d.table.deinit(gpa);
         if (d.job) |j| {
             if (j.thread) |t| t.join();
@@ -276,6 +397,8 @@ pub const Doc = struct {
         d.undos.deinit(gpa);
         d.redos.deinit(gpa);
         d.sels.deinit(gpa);
+        d.folds.deinit(gpa);
+        d.starts.list.deinit(gpa);
         d.states.deinit(gpa);
         d.hints.deinit(gpa);
         d.diags.deinit(gpa);
@@ -309,6 +432,8 @@ pub const Doc = struct {
         const head = d.data[0..@min(d.data.len, 64 * 1024)];
         d.lang = syntax.detect(d.name(), head);
         d.binary = std.mem.findScalar(u8, head[0..@min(head.len, 8192)], 0) != null;
+        d.is_pdf = @import("pdf.zig").wanted(d.name(), head);
+        if (d.is_pdf) d.binary = true;
         if (std.mem.startsWith(u8, head, "\x89PNG\r\n\x1a\n") and head.len > 24)
             d.image = .{ std.mem.readInt(u32, head[16..20], .big), std.mem.readInt(u32, head[20..24], .big) };
         if (std.mem.findScalar(u8, head, '\n')) |i| d.crlf = i > 0 and head[i - 1] == '\r';
@@ -368,6 +493,7 @@ pub const Doc = struct {
     }
     /// How far the text can move to the left when `width` columns show.
     pub fn maxLeft(d: *Doc, width: usize) usize {
+        if (d.wrap > 0) return 0;
         if (d.wide_of != d.version and d.buf.len() <= 4 << 20) {
             // In larger files only the lines that were on screen count.
             d.wide_of = d.version;
@@ -447,28 +573,54 @@ pub const Doc = struct {
         if (std.mem.startsWith(u8, s, "\r\n")) return pos + 2;
         var i = term.decodeChar(s).len;
         if (s[0] < 0x20) return pos + 1;
+        var joins = false;
+        var flag = isFlag(term.decodeChar(s).cp);
         while (i < s.len) {
             const c = term.decodeChar(s[i..]);
-            if (term.charWidth(c.cp) != 0) break;
+            if (term.charWidth(c.cp) != 0 and !joins and !(flag and isFlag(c.cp))) break;
+            flag = false;
+            joins = c.cp == joiner;
             i += c.len;
         }
         return pos + i;
     }
 
+    /// Glues emoji together into one.
+    const joiner = 0x200d;
+    /// Two of these make the flag of a country.
+    fn isFlag(cp: u21) bool {
+        return cp >= 0x1f1e6 and cp <= 0x1f1ff;
+    }
+    fn charBefore(s: []const u8, i: usize) struct { cp: u21, len: usize } {
+        var k: usize = 1;
+        while (k < 4 and k < i and s[i - k] & 0xc0 == 0x80) k += 1;
+        const c = term.decodeChar(s[i - k .. i]);
+        return if (c.len == k) .{ .cp = c.cp, .len = k } else .{ .cp = s[i - 1], .len = 1 }; // not UTF-8: one byte at a time
+    }
     pub fn prev(d: *const Doc, pos: usize) usize {
-        var tmp: [64]u8 = undefined;
+        var tmp: [128]u8 = undefined;
         const from = pos -| tmp.len;
         const s = d.buf.read(from, tmp[0 .. pos - from]);
         if (s.len == 0) return 0;
         if (std.mem.endsWith(u8, s, "\r\n")) return pos - 2;
         var i = s.len;
         while (i > 0) {
-            var k: usize = 1;
-            while (k < 4 and k < i and s[i - k] & 0xc0 == 0x80) k += 1;
-            const c = term.decodeChar(s[i - k ..]);
-            if (c.len != k) k = 1; // not UTF-8: one byte at a time
-            i -= k;
-            if (k == 1 or term.charWidth(c.cp) != 0) break;
+            const c = charBefore(s, i);
+            i -= c.len;
+            if (c.len > 1 and term.charWidth(c.cp) == 0) continue;
+            if (i > 0 and c.len > 1 and charBefore(s, i).cp == joiner) continue;
+            if (isFlag(c.cp)) {
+                // They pair up from the first one on.
+                var n: usize = 0;
+                var j = i;
+                while (j > 0) : (n += 1) {
+                    const x = charBefore(s, j);
+                    if (!isFlag(x.cp)) break;
+                    j -= x.len;
+                }
+                if (n % 2 == 1) i -= 4;
+            }
+            break;
         }
         return from + i;
     }
@@ -503,8 +655,15 @@ pub const Doc = struct {
     }
 
     fn changedFrom(d: *Doc, pos: usize) void {
-        d.version += 1;
+        d.changedIn(pos, d.buf.len());
+    }
+    /// The text is new from `pos` up to `end`.
+    fn changedIn(d: *Doc, pos: usize, end: usize) void {
         const l = d.buf.lineOf(@min(pos, d.buf.len()));
+        const same = d.buf.lineCount() -| (d.buf.lineOf(@min(end, d.buf.len())) + 1);
+        d.starts.touch(d.version, l, same);
+        for (d.seats.items) |*x| x.starts.touch(d.version, l, same);
+        d.version += 1;
         if (l < d.state_base) d.states.clearRetainingCapacity() else d.states.items.len = @min(d.states.items.len, l - d.state_base + 1);
     }
 
@@ -546,8 +705,11 @@ pub const Doc = struct {
         errdefer d.drop(cur);
         try to.append(d.gpa, cur);
         from.items.len -= 1;
+        const old = try d.tail(s.first);
+        defer if (old) |o| d.gpa.free(o);
         d.buf.release(d.buf.root);
         d.buf.root = s.root;
+        d.refold(s.first, old);
         d.sels.clearRetainingCapacity();
         try d.sels.appendSlice(d.gpa, s.sels);
         d.gpa.free(s.sels);
@@ -564,6 +726,41 @@ pub const Doc = struct {
         d.changedFrom(s.first);
         d.reveal = .yes;
         return true;
+    }
+    /// The text from `first` on, if folds need to be moved.
+    fn tail(d: *const Doc, first: usize) !?[]u8 {
+        const n = d.buf.len() -| first;
+        if (d.folds.items.len == 0 and d.seats.items.len == 0 or n > 8 << 20) return null;
+        const out = try d.gpa.alloc(u8, n);
+        _ = d.buf.read(first, out);
+        return out;
+    }
+    /// Move the folds as if the change from `old` had been typed.
+    fn refold(d: *Doc, first: usize, old: ?[]const u8) void {
+        if (d.folds.items.len == 0 and d.seats.items.len == 0) return;
+        const was = old orelse return d.unfoldAll();
+        const len = d.buf.len() -| first;
+        var tmp: [4096]u8 = undefined;
+        var same: usize = 0;
+        const most = @min(was.len, len);
+        outer: while (same < most) {
+            const n = @min(tmp.len, most - same);
+            const s = d.buf.read(first + len - same - n, tmp[0..n]);
+            for (0..n) |i| if (s[n - 1 - i] != was[was.len - 1 - same - i]) {
+                same += i;
+                break :outer;
+            };
+            same += n;
+        }
+        const now = d.gpa.alloc(u8, len - same) catch return d.unfoldAll();
+        defer d.gpa.free(now);
+        const e = [_]Edit{.{ .lo = first, .hi = first + was.len - same, .text = now }};
+        rows.follow(&d.folds, &e);
+        d.followSeats(&e);
+    }
+    fn unfoldAll(d: *Doc) void {
+        d.folds.clearRetainingCapacity();
+        for (d.seats.items) |*x| x.folds.clearRetainingCapacity();
     }
     pub fn undo(d: *Doc) !bool {
         return d.swapState(&d.undos, &d.redos);
@@ -604,11 +801,13 @@ pub const Doc = struct {
         }
         // What the server said stays with its text until it says more.
         for (d.hints.items) |*h| h.pos = follow(edits, h.pos);
+        rows.follow(&d.folds, edits);
+        d.followSeats(edits);
         for (d.diags.items) |*x| {
             x.lo = follow(edits, x.lo);
             x.hi = @max(follow(edits, x.hi), x.lo);
         }
-        d.changedFrom(edits[0].lo);
+        d.changedIn(edits[0].lo, follow(edits, edits[edits.len - 1].hi));
         d.normalize();
         d.reveal = .yes;
     }
@@ -945,6 +1144,7 @@ pub const Doc = struct {
             const first = d.buf.lineOf(s.lo());
             var last = d.buf.lineOf(s.hi());
             if (last > first and d.buf.lineStart(last) == s.hi()) last -= 1;
+            if (!d.buf.settled(last)) return error.StillCounting;
             total += last - first + 1;
             if (total > line_limit) return error.TooManyLines;
             if (out.items.len > 0 and first <= out.items[out.items.len - 1].last + 1) {
@@ -992,8 +1192,10 @@ pub const Doc = struct {
     }
 
     pub fn toggleComment(d: *Doc) !void {
-        const block = d.lang.line.len == 0;
-        const mark = if (!block) d.lang.line[0] else if (d.lang.open.len > 0) d.lang.open else return error.NoComments;
+        // In a file with several languages, the one that is here.
+        const lang = syntax.around(d.lang, d.stateAt(d.buf.lineOf(d.main().lo())));
+        const block = lang.line.len == 0;
+        const mark = if (!block) lang.line[0] else if (lang.open.len > 0) lang.open else return error.NoComments;
         var arena: std.heap.ArenaAllocator = .init(d.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -1010,7 +1212,7 @@ pub const Doc = struct {
         if (column == std.math.maxInt(usize)) return;
         var edits: std.ArrayList(Edit) = .empty;
         const opening = try std.mem.concat(a, u8, &.{ mark, " " });
-        const closing = try std.mem.concat(a, u8, &.{ " ", d.lang.close });
+        const closing = try std.mem.concat(a, u8, &.{ " ", lang.close });
         for (list) |sp| for (sp.first..sp.last + 1) |l| {
             const s = d.lineHead(l, &tmp);
             const n = std.mem.findNone(u8, s, " \t") orelse continue;
@@ -1023,8 +1225,8 @@ pub const Doc = struct {
             }
             const space = @intFromBool(n + mark.len < s.len and s[n + mark.len] == ' ');
             try edits.append(a, .{ .lo = start + n, .hi = start + n + mark.len + space });
-            if (block and s.len < tmp.len and std.mem.endsWith(u8, s, d.lang.close)) {
-                const cut = if (std.mem.endsWith(u8, s, closing) and s.len >= n + mark.len + space + closing.len) closing.len else d.lang.close.len;
+            if (block and s.len < tmp.len and std.mem.endsWith(u8, s, lang.close)) {
+                const cut = if (std.mem.endsWith(u8, s, closing) and s.len >= n + mark.len + space + closing.len) closing.len else lang.close.len;
                 if (s.len >= n + mark.len + space + cut) try edits.append(a, .{ .lo = end - cut, .hi = end });
             }
         };
@@ -1154,7 +1356,7 @@ pub const Doc = struct {
         const start = d.buf.lineStart(first);
         const end = d.lineEnd(last);
         try_(&best, lo, hi, d.leading(start, end), end);
-        try_(&best, lo, hi, start, if (last + 1 < d.buf.lineCount()) d.buf.lineStart(last + 1) else end);
+        try_(&best, lo, hi, start, d.buf.after(last) orelse end);
         if (d.around(lo, hi)) |p| {
             try_(&best, lo, hi, p[0] + 1, p[1]);
             try_(&best, lo, hi, p[0], p[1] + 1);
@@ -1208,8 +1410,9 @@ pub const Doc = struct {
         var edits: std.ArrayList(Edit) = .empty;
         for (try d.spans(a)) |sp| {
             var lo = d.buf.lineStart(sp.first);
-            const hi = if (sp.last + 1 < d.buf.lineCount()) d.buf.lineStart(sp.last + 1) else d.buf.len();
-            if (sp.last + 1 >= d.buf.lineCount() and sp.first > 0) lo = d.lineEnd(sp.first - 1);
+            const next_line = d.buf.after(sp.last);
+            const hi = next_line orelse d.buf.len();
+            if (next_line == null and sp.first > 0) lo = d.lineEnd(sp.first - 1);
             try edits.append(a, .{ .lo = @max(lo, if (edits.items.len > 0) edits.items[edits.items.len - 1].hi else 0), .hi = hi });
         }
         try d.apply(.none, edits.items, false);
@@ -1217,13 +1420,77 @@ pub const Doc = struct {
 
     /// Replace all `matches` (sorted offsets of `size` bytes) in one step.
     pub fn replaceAll(d: *Doc, matches: []const usize, size: usize, with: []const u8) !void {
+        return d.replaceEach(matches, &.{}, size, &.{with});
+    }
+    pub fn replaceEach(d: *Doc, matches: []const usize, sizes: []const u32, size: usize, with: []const []const u8) !void {
         if (matches.len == 0) return;
+        const shifts = try d.gpa.alloc(isize, matches.len + 1);
+        defer d.gpa.free(shifts);
+        const m: Swaps = .{ .at = matches, .sizes = sizes, .size = size, .with = with, .shifts = shifts };
+        shifts[0] = 0;
+        for (0..matches.len) |i| shifts[i + 1] = shifts[i] + @as(isize, @intCast(m.new(i))) - @as(isize, @intCast(m.old(i)));
         try d.begin(.none, matches[0]);
-        try d.buf.replaceMany(matches, size, with);
-        for (d.sels.items) |*s| s.* = .at(@min(s.head, d.buf.len()));
+        try d.buf.replaceEach(matches, sizes, size, with);
+        m.sels(d.sels.items);
+        for (d.sels.items) |*s| s.anchor = s.head;
+        m.sels(d.stops.items);
+        m.folds(&d.folds);
+        for (d.hints.items) |*h| h.pos = m.follow(h.pos);
+        for (d.diags.items) |*x| {
+            x.lo = m.follow(x.lo);
+            x.hi = @max(m.follow(x.hi), x.lo);
+        }
+        for (d.seats.items) |*x| {
+            m.sels(x.sels.items);
+            m.folds(&x.folds);
+            x.at = m.follow(x.at);
+        }
         d.changedFrom(matches[0]);
         d.normalize();
     }
+    /// Many replacements at once, and where they leave everything else.
+    const Swaps = struct {
+        at: []const usize,
+        sizes: []const u32,
+        size: usize,
+        with: []const []const u8,
+        /// How far the text moved after so many of them.
+        shifts: []isize,
+
+        fn old(m: Swaps, i: usize) usize {
+            return if (m.sizes.len > 0) m.sizes[i] else m.size;
+        }
+        fn new(m: Swaps, i: usize) usize {
+            return m.with[if (m.with.len == 1) 0 else i].len;
+        }
+        fn follow(m: Swaps, p: usize) usize {
+            const n = std.sort.upperBound(usize, m.at, p, struct {
+                fn order(x: usize, y: usize) std.math.Order {
+                    return std.math.order(x, y);
+                }
+            }.order);
+            if (n == 0) return p;
+            const lo = m.at[n - 1];
+            if (p < lo + m.old(n - 1)) return moved(lo, m.shifts[n - 1]) + @min(p - lo, m.new(n - 1));
+            return moved(p, m.shifts[n]);
+        }
+        fn sels(m: Swaps, list: []Sel) void {
+            for (list) |*s| {
+                const to: Sel = .{ .anchor = m.follow(s.anchor), .head = m.follow(s.head) };
+                s.* = to;
+            }
+        }
+        fn folds(m: Swaps, list: *std.ArrayList(rows.Fold)) void {
+            var n: usize = 0;
+            for (list.items) |f| {
+                const to: rows.Fold = .{ .lo = m.follow(f.lo), .hi = m.follow(f.hi) };
+                if (to.hi <= to.lo) continue;
+                list.items[n] = to;
+                n += 1;
+            }
+            list.items.len = n;
+        }
+    };
 
     // ---- moving around -----------------------------------------------------
 
@@ -1273,11 +1540,17 @@ pub const Doc = struct {
     fn target(d: *const Doc, s: Sel, m: Motion, page: usize) Sel {
         const p = s.head;
         const line = d.buf.lineOf(p);
+        if (!d.buf.settled(line)) switch (m) {
+            // Which line this is will be known soon.
+            .end => return .at(d.search(p, p + (1 << 20), "\n", false) orelse p),
+            .home, .up, .down, .page_up, .page_down => return s,
+            else => {},
+        };
         switch (m) {
-            .left => return .at(d.prev(p)),
-            .right => return .at(d.next(p)),
-            .word_left => return .at(d.wordLeft(p)),
-            .word_right => return .at(d.wordRight(p)),
+            .left => return .at(rows.skip(d, d.prev(p), false)),
+            .right => return .at(rows.skip(d, d.next(p), true)),
+            .word_left => return .at(rows.skip(d, d.wordLeft(p), false)),
+            .word_right => return .at(rows.skip(d, d.wordRight(p), true)),
             .home => {
                 const start = d.buf.lineStart(line);
                 const first = d.leading(start, @min(d.lineEnd(line), start + 4096));
@@ -1288,6 +1561,15 @@ pub const Doc = struct {
             .finish => return .at(if (d.buf.indexing()) d.buf.lineStart(d.buf.lineCount() - 1) else d.buf.len()),
             .up, .down, .page_up, .page_down => {
                 const n = if (m == .up or m == .down) 1 else page;
+                if (!rows.plain(d)) {
+                    const up = m == .up or m == .page_up;
+                    const at = rows.find(d, p);
+                    const goal = s.goal orelse rows.colOn(d, at, p);
+                    const from: rows.Row = .{ .head = at.head, .y = at.y };
+                    const to = rows.step(d, from, n, up);
+                    const q = if (std.meta.eql(from, to)) (if (up) 0 else d.buf.len()) else rows.posOn(d, to, @intCast(goal));
+                    return .{ .anchor = q, .head = q, .goal = goal };
+                }
                 const goal = s.goal orelse d.colOf(p);
                 const last = d.buf.lineCount() - 1;
                 if (m == .up or m == .page_up) {
@@ -1318,7 +1600,7 @@ pub const Doc = struct {
     pub fn addAbove(d: *Doc, below: bool) !void {
         const s = d.sels.items[if (below) d.sels.items.len - 1 else 0];
         const t = d.target(s, if (below) .down else .up, 0);
-        if (d.buf.lineOf(t.head) != d.buf.lineOf(s.head)) try d.add(t);
+        if (!std.meta.eql(rows.rowOf(d, t.head), rows.rowOf(d, s.head))) try d.add(t);
         d.reveal = .yes;
     }
 
@@ -1347,12 +1629,25 @@ pub const Doc = struct {
             d.reveal = .no;
             return true;
         }
-        const last = d.sels.items[d.sels.items.len - 1].hi();
-        const at = d.search(last, d.buf.len(), needle, false) orelse d.search(0, last, needle, false) orelse return false;
-        for (d.sels.items) |x| if (x.lo() == at) return false;
-        try d.add(.{ .anchor = at, .head = at + needle.len });
-        d.reveal = .yes;
-        return true;
+        // On from the newest one, once around, past those that are selected.
+        var p = s.hi();
+        var around_once = false;
+        while (true) {
+            const at = d.search(p, if (around_once) s.lo() else d.buf.len(), needle, false) orelse {
+                if (around_once) return false;
+                around_once = true;
+                p = 0;
+                continue;
+            };
+            p = at + needle.len;
+            const taken = for (d.sels.items) |x| {
+                if (x.lo() < p and at < x.hi()) break true;
+            } else false;
+            if (taken) continue;
+            try d.add(.{ .anchor = at, .head = p });
+            d.reveal = .yes;
+            return true;
+        }
     }
 
     /// Look for a match that starts in [from, to), at most 256 MB ahead.
@@ -1370,7 +1665,57 @@ pub const Doc = struct {
     }
 
     /// The bracket at or just before the cursor and its partner.
-    pub fn brackets(d: *const Doc) ?[2]usize {
+    /// Those in strings and comments only count for each other.
+    pub fn brackets(d: *Doc) ?[2]usize {
+        const p = d.main().head;
+        const at = if (isBracket(d.buf.byte(p))) p else if (p > 0 and isBracket(d.buf.byte(p - 1))) p - 1 else return null;
+        const home_line = d.buf.lineOf(at);
+        var tmp: [lex_limit]u8 = undefined;
+        var kinds: [lex_limit]syntax.Kind = undefined;
+        {
+            const s = d.lineHead(home_line, &tmp);
+            const i = at - d.buf.lineStart(home_line);
+            if (i >= s.len or s.len == tmp.len) return d.bracketsIn(null);
+            _ = syntax.line(d.lang, d.stateAt(home_line), s, &kinds);
+            if (silent(kinds[i])) return d.bracketsIn(home_line);
+        }
+        const c = d.buf.byte(at).?;
+        const k = std.mem.findScalar(u8, "([{)]}", c).?;
+        const forward = k < 3;
+        const mate = "([{)]}"[(k + 3) % 6];
+        var depth: usize = 0;
+        var seen: usize = 0;
+        var l = home_line;
+        while (seen < 64 * 1024) {
+            const start = d.buf.lineStart(l);
+            const s = d.lineHead(l, &tmp);
+            seen += s.len + 1;
+            if (std.mem.findAny(u8, s, &.{ c, mate }) != null) {
+                _ = syntax.line(d.lang, d.stateAt(l), s, &kinds);
+                for (0..s.len) |n| {
+                    const i = if (forward) n else s.len - 1 - n;
+                    if (if (forward) start + i < at else start + i > at) continue;
+                    if (s[i] != c and s[i] != mate or silent(kinds[i])) continue;
+                    if (s[i] == c) {
+                        depth += 1;
+                        continue;
+                    }
+                    depth -= 1;
+                    if (depth == 0) return if (forward) .{ at, start + i } else .{ start + i, at };
+                }
+            }
+            if (forward) l += 1 else if (l == 0) return null else l -= 1;
+            if (l >= d.buf.lineCount()) return null;
+        }
+        return null;
+    }
+    fn silent(k: syntax.Kind) bool {
+        return k == .string or k == .comment or k == .escape;
+    }
+    /// The same by looking at bytes only, in the whole text or in one line.
+    fn bracketsIn(d: *const Doc, only: ?usize) ?[2]usize {
+        const min = if (only) |l| d.buf.lineStart(l) else 0;
+        const max = if (only) |l| d.lineEnd(l) else d.buf.len();
         const p = d.main().head;
         const at = if (isBracket(d.buf.byte(p))) p else if (p > 0 and isBracket(d.buf.byte(p - 1))) p - 1 else return null;
         const c = d.buf.byte(at).?;
@@ -1380,7 +1725,7 @@ pub const Doc = struct {
         var tmp: [32 * 1024]u8 = undefined;
         var depth: usize = 0;
         if (forward) {
-            for (d.buf.read(at, &tmp), at..) |x, i| {
+            for (d.buf.read(at, tmp[0..@min(tmp.len, max - at)]), at..) |x, i| {
                 if (x == c) depth += 1;
                 if (x == mate) {
                     depth -= 1;
@@ -1389,7 +1734,7 @@ pub const Doc = struct {
             }
             return null;
         }
-        const from = (at + 1) -| tmp.len;
+        const from = @max((at + 1) -| tmp.len, min);
         const s = d.buf.read(from, tmp[0 .. at + 1 - from]);
         var i = s.len;
         while (i > 0) {
@@ -1488,8 +1833,17 @@ pub const Doc = struct {
         d.saved_id = d.id;
         d.stamp = now;
         d.conflict = false;
+        // It can be another kind of file now.
+        d.crlf = fresh.crlf;
+        if (d.binary != fresh.binary or !std.meta.eql(d.image, fresh.image)) {
+            d.binary = fresh.binary;
+            d.is_pdf = fresh.is_pdf;
+            d.image = fresh.image;
+            d.view = d.home();
+        }
         const l = @min(line, d.buf.lineCount() - 1);
         const keep = d.top;
+        d.unfoldAll();
         d.select(.at(d.posAt(l, col)));
         d.top = @min(keep, d.buf.lineCount() - 1);
         d.reveal = .no;

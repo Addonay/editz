@@ -11,6 +11,8 @@ const Color = canvas.Color;
 
 /// Keys without a character live above Unicode.
 pub const key = struct {
+    pub const left_ctrl: u21 = 57442;
+    pub const right_ctrl: u21 = 57448;
     pub const up: u21 = 0x110001;
     pub const down: u21 = 0x110002;
     pub const right: u21 = 0x110003;
@@ -51,6 +53,8 @@ pub const Event = union(enum) {
     text: []const u8,
     paste: []const u8,
     key: struct { code: u21, mods: Mods = .{} },
+    /// Only while `Term.watching`.
+    released: u21,
     /// Pixel (or cell, see `Term.pixel_mouse`) coordinates.
     mouse: Mouse,
     focus: bool,
@@ -101,9 +105,13 @@ var recolored: std.atomic.Value(bool) = .init(false);
 pub var asked_to_quit: std.atomic.Value(bool) = .init(false);
 
 /// Async-signal-safe; also called on panic.
+/// Keys are told apart in full, which has to be ended.
+var watched: std.atomic.Value(bool) = .init(false);
+
 pub fn restore() void {
     const t = saved orelse return;
     saved = null;
+    if (watched.load(.monotonic)) _ = linux.write(1, "\x1b[<u", 4);
     _ = linux.write(1, leave_seq, leave_seq.len);
     if (recolored.load(.monotonic)) _ = linux.write(1, plain_seq, plain_seq.len);
     _ = linux.tcsetattr(0, .FLUSH, &t);
@@ -150,6 +158,8 @@ pub const Term = struct {
     back: []Cell = &.{},
     in: std.ArrayList(u8) = .empty,
     at: usize = 0,
+    /// When the last input arrived.
+    came: i64 = 0,
     /// A lone Escape may be the start of a sequence; give it one more poll.
     stale: bool = false,
     seq: u32 = 0,
@@ -263,6 +273,13 @@ pub const Term = struct {
     /// 1 to 6, as in DECSCUSR.
     pub fn setCursor(t: *Term, shape: u8) !void {
         try t.out.writer.print("\x1b[{d} q", .{shape});
+    }
+
+    /// Learn when keys are let go, and of keys such as Ctrl alone.
+    pub fn watchKeys(t: *Term, on: bool) !void {
+        if (watched.load(.monotonic) == on) return;
+        watched.store(on, .monotonic);
+        try t.out.writer.writeAll(if (on) "\x1b[>11u" else "\x1b[<u");
     }
 
     /// Change the mouse pointer to one of the names CSS has.
@@ -505,10 +522,10 @@ pub const Term = struct {
         }
     }
     /// Show rows `sy` to `sy + sh` of an uploaded picture in a box of cells.
-    pub fn placePart(t: *Term, id: u32, p: u32, z: i32, x: f32, y: f32, cols: u32, rows: u32, sy: u32, sw: u32, sh: u32) !void {
+    pub fn placePart(t: *Term, id: u32, p: u32, z: i32, x: f32, y: f32, cols: u32, rows: u32, sx: u32, sy: u32, sw: u32, sh: u32) !void {
         const col = @floor(x / t.cw);
         const row = @floor(y / t.ch);
-        try t.out.writer.print("\x1b[{d};{d}H\x1b_Ga=p,q=2,C=1,i={d},p={d},z={d},x=0,y={d},w={d},h={d},X={d},Y={d}", .{ @as(u32, @intFromFloat(row)) + 1, @as(u32, @intFromFloat(col)) + 1, id, p, z, sy, sw, sh, @as(u32, @intFromFloat(x - col * t.cw)), @as(u32, @intFromFloat(y - row * t.ch)) });
+        try t.out.writer.print("\x1b[{d};{d}H\x1b_Ga=p,q=2,C=1,i={d},p={d},z={d},x={d},y={d},w={d},h={d},X={d},Y={d}", .{ @as(u32, @intFromFloat(row)) + 1, @as(u32, @intFromFloat(col)) + 1, id, p, z, sx, sy, sw, sh, @as(u32, @intFromFloat(x - col * t.cw)), @as(u32, @intFromFloat(y - row * t.ch)) });
         if (cols > 0) try t.out.writer.print(",c={d},r={d}", .{ cols, rows });
         try t.out.writer.writeAll("\x1b\\");
     }
@@ -538,11 +555,12 @@ pub const Term = struct {
         var fds = [_]linux.pollfd{ .{ .fd = 0, .events = linux.POLL.IN, .revents = 0 }, .{ .fd = t.wake, .events = linux.POLL.IN, .revents = 0 } };
         const r = linux.poll(&fds, 2, if (waiting) @min(ms, 30) else ms);
         if (linux.errno(r) != .SUCCESS) return; // a signal: let the caller look around
-        if (r == 0) {
-            if (waiting) t.stale = true;
+        // Nothing more came, or only news from the background.
+        if (r == 0 or fds[0].revents == 0) {
+            if (waiting and t.now() - t.came >= 25) t.stale = true;
             return;
         }
-        if (fds[0].revents == 0) return; // something in the background
+        t.came = t.now();
         if (fds[0].revents & linux.POLL.IN == 0) return error.TerminalClosed;
         while (t.in.items.len < 64 << 20) {
             try t.in.ensureUnusedCapacity(t.gpa, 64 * 1024);
@@ -702,6 +720,13 @@ fn csi(params: []const u8, final: u8) ?Event {
         const end = std.mem.findAny(u8, field, ":$") orelse field.len;
         v.* = std.fmt.parseInt(i32, field[0..end], 10) catch 0;
     }
+    // What happened to the key: 1 pressed, 2 repeated, 3 released.
+    const released = blk: {
+        var fields = std.mem.splitScalar(u8, params, ';');
+        _ = fields.next();
+        const x = fields.next() orelse break :blk false;
+        break :blk std.mem.endsWith(u8, x, ":3");
+    };
     const mods: Mods = @bitCast(@as(u3, @truncate(@as(u32, @intCast(@max(p[1] - 1, 0))))));
     const code: u21 = switch (final) {
         'A' => key.up,
@@ -717,7 +742,10 @@ fn csi(params: []const u8, final: u8) ?Event {
         'u' => switch (p[0]) {
             57399...57408 => return .{ .text = "0123456789"[@intCast(p[0] - 57399)..][0..1] },
             57414 => key.enter,
-            1...57343 => @intCast(p[0]),
+            // Text comes like this while keys are watched.
+            32...126 => |c| if (mods.ctrl or mods.alt) @intCast(c) else return if (released) null else .{ .text = ascii[@intCast((if (mods.shift) std.ascii.toUpper(@intCast(c)) else c) - 32)..][0..1] },
+            1...31, 127...57343 => @intCast(p[0]),
+            57441...57454 => return if (released) .{ .released = @intCast(p[0]) } else null,
             else => return null,
         },
         '~' => switch (p[0]) {
@@ -757,8 +785,13 @@ fn csi(params: []const u8, final: u8) ?Event {
         'c' => return .device_attributes,
         else => return null,
     };
-    return .{ .key = .{ .code = code, .mods = mods } };
+    return if (released) .{ .released = code } else .{ .key = .{ .code = code, .mods = mods } };
 }
+const ascii = blk: {
+    var s: [95]u8 = undefined;
+    for (&s, 32..) |*c, i| c.* = i;
+    break :blk s;
+};
 
 fn string(kind: u8, s: []const u8) ?Event {
     if (kind == '_' and s.len > 0 and s[0] == 'G') {
@@ -793,6 +826,10 @@ test "decode input" {
     try eq(Event{ .key = .{ .code = 'f', .mods = .{ .shift = true, .ctrl = true } } }, decode("\x1b[102:70;6u")[1].?);
     try eq(Event{ .key = .{ .code = 's', .mods = .{ .ctrl = true } } }, decode("\x13")[1].?);
     try eq(Event{ .key = .{ .code = 'b', .mods = .{ .alt = true } } }, decode("\x1bb")[1].?);
+    try eq(Event{ .released = key.left_ctrl }, decode("\x1b[57442;5:3u")[1].?);
+    try eq(null, decode("\x1b[57442;5u")[1]);
+    try std.testing.expectEqualStrings("A", decode("\x1b[97:65;2u")[1].?.text);
+    try eq(Event{ .key = .{ .code = key.tab, .mods = .{ .ctrl = true } } }, decode("\x1b[9;5:2u")[1].?);
     try eq(0, decode("\x1b[<35;10")[0]);
     try eq(0, decode("\x1b[200~partial")[0]);
     try std.testing.expectEqualStrings("a\nb", decode("\x1b[200~a\nb\x1b[201~x")[1].?.paste);

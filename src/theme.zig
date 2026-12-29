@@ -8,7 +8,7 @@ const syntax = @import("syntax.zig");
 const Color = canvas.Color;
 
 /// What a theme decides, and what can be changed one by one.
-pub const Role = enum { background, foreground, accent, cursor, selection, match, panel, current_line, line_number, variable, comment, string, escape, number, keyword, type, function, constant, property, punctuation, heading };
+pub const Role = enum { background, foreground, accent, cursor, selection, match, panel, current_line, line_number, variable, comment, string, escape, number, keyword, type, function, constant, property, punctuation, heading, hint };
 pub const role_count = @typeInfo(Role).@"enum".field_names.len;
 pub const Colors = std.EnumArray(Role, ?Color);
 
@@ -35,6 +35,7 @@ pub fn roleTitle(r: Role) []const u8 {
         .property => "Properties",
         .punctuation => "Punctuation",
         .heading => "Headings",
+        .hint => "Inlay hints",
     };
 }
 
@@ -45,13 +46,20 @@ pub const Spec = struct {
     /// Unset colours are worked out from the others. With no background at
     /// all, the terminal's own colours are used.
     colors: Colors = .initFill(null),
+    /// Of brackets, from the outermost inwards, when the theme names any.
+    brackets: []const Color = &.{},
 };
+
+/// The colours that Zed gives to brackets when a theme names none: the same
+/// thirteen, made to stand out from the background and from their neighbours.
+const dark_brackets = [syntax.levels]u24{ 0x0090ff, 0xbdee63, 0x9757d0, 0xffc53d, 0x466ce7, 0xf76b15, 0x6567e3, 0xe54d2e, 0x00a2c7, 0xd6409f, 0x46a758, 0x978365, 0x29a383 };
+const light_brackets = [syntax.levels]u24{ 0x0090ff, 0xf76b15, 0x3e63dd, 0xe8af17, 0x5b5bd6, 0x99c737, 0x8e4ec6, 0x46a758, 0xd6409f, 0x29a383, 0xe54d2e, 0x00a2c7, 0x978365 };
 
 pub const terminal_name = "Terminal colours";
 pub const default_name = "One Dark Pro Glass";
 
-/// In the order of `Role`.
-const Built = struct { []const u8, bool, [role_count]u24 };
+/// In the order of `Role`, without the hints.
+const Built = struct { []const u8, bool, [role_count - 1]u24 };
 const built = [_]Built{
     // Values from github.com/kussumma/one-dark-pro-max, translucent ones flattened.
     .{ default_name, true, .{ 0x080909, 0xabb2bf, 0x61afef, 0x74ade8, 0x20242c, 0x3e3022, 0x0e0f11, 0x080909, 0x495162, 0xe15687, 0x7f838c, 0x98c379, 0x56b6c2, 0xd19a66, 0xc678dd, 0xe5c07b, 0x61afef, 0xd19a66, 0xe15687, 0xabb2bf, 0xd07277 } },
@@ -71,6 +79,7 @@ pub fn addBuiltin(a: Allocator, out: *std.ArrayList(Spec)) !void {
     for (built) |b| {
         var s: Spec = .{ .name = b[0], .dark = b[1] };
         for (b[2], 0..) |c, i| s.colors.set(@fromBackingInt(@intCast(i)), .hex(c));
+        if (std.mem.eql(u8, s.name, default_name)) s.colors.set(.hint, .hex(0x788ca6));
         try out.append(a, s);
     }
     try out.append(a, .{ .name = terminal_name });
@@ -126,6 +135,12 @@ fn addZed(a: Allocator, json: []const u8, from: []const u8, out: *std.ArrayList(
         s.colors.set(.current_line, first(st, &.{"editor.active_line.background"}, bg));
         s.colors.set(.line_number, first(st, &.{"editor.line_number"}, bg));
         s.colors.set(.accent, first(st, &.{ "text.accent", "icon.accent" }, bg));
+        s.colors.set(.hint, first(st, &.{"hint"}, bg));
+        if (st.get("accents")) |list_of| if (list_of == .array) {
+            var own: std.ArrayList(Color) = .empty;
+            for (list_of.array.items) |x| if (text(x)) |q| if (parse(q)) |c| try own.append(a, bg.over(c));
+            s.brackets = own.items;
+        };
         if (st.get("players")) |p| if (p == .array and p.array.items.len > 0 and p.array.items[0] == .object) {
             const you = p.array.items[0].object;
             s.colors.set(.cursor, first(you, &.{"cursor"}, bg));
@@ -285,9 +300,10 @@ pub const Theme = struct {
             .current_line => th.line,
             .line_number => th.number,
             .variable => c.get(r) orelse fg,
+            .hint => c.get(r) orelse bg.mix(fg, 0.5),
             else => c.get(r) orelse Color.hex(fallback[@backingInt(r) - @backingInt(Role.variable)]),
         });
-        for (&th.kinds, 0..) |*k, i| k.* = switch (@as(syntax.Kind, @fromBackingInt(@intCast(i)))) {
+        for (&th.kinds, 0..) |*out, i| out.* = switch (@as(syntax.Kind, @fromBackingInt(@intCast(i)))) {
             .text => fg,
             .comment => th.roles.get(.comment),
             .string => th.roles.get(.string),
@@ -301,9 +317,12 @@ pub const Theme = struct {
             .punct => th.roles.get(.punctuation),
             .heading => th.roles.get(.heading),
             .variable => th.roles.get(.variable),
-            .bracket1 => th.roles.get(if (rainbow) .type else .punctuation),
-            .bracket2 => th.roles.get(if (rainbow) .keyword else .punctuation),
-            .bracket3 => th.roles.get(if (rainbow) .function else .punctuation),
+            else => |k| blk: {
+                if (!rainbow) break :blk th.roles.get(.punctuation);
+                const n = @backingInt(k) - @backingInt(syntax.Kind.bracket1);
+                if (spec.brackets.len > 0) break :blk spec.brackets[n % spec.brackets.len];
+                break :blk .hex((if (dark) dark_brackets else light_brackets)[n]);
+            },
         };
         return th;
     }

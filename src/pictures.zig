@@ -8,7 +8,7 @@ const canvas = @import("canvas.zig");
 const gfx = @import("gfx.zig");
 const term = @import("term.zig");
 
-pub const Kind = enum { png, svg, jpeg, gif, webp, bmp, ico, avif, jxl, tiff };
+pub const Kind = enum { png, svg, jpeg, gif, webp, bmp, ico, avif, jxl, tiff, pdf };
 
 /// The kind of picture a file name stands for.
 pub fn kindOf(name: []const u8) ?Kind {
@@ -86,9 +86,13 @@ pub const Store = struct {
     seen: u32 = 0,
     clock: u64 = 0,
     next_id: u32 = 500_000,
+    /// `clock` at the last `trim`.
+    mark: u64 = 0,
 
     const most_running = 4;
     const most_kept = 160;
+    /// Pages are large, in the terminal too.
+    const most_pages = 6;
 
     pub fn deinit(s: *Store) void {
         var it = s.shots.valueIterator();
@@ -137,6 +141,19 @@ pub const Store = struct {
         return x;
     }
 
+    /// A page of a PDF file, `size` large. `k` stands for all of that.
+    pub fn page(s: *Store, k: u64, path: []const u8, n: usize, size: [2]u32) ?*Shot {
+        var tmp: [Io.Dir.max_path_bytes + 32]u8 = undefined;
+        return s.find(k, .pdf, std.fmt.bufPrint(&tmp, "{d}\n{s}", .{ n, path }) catch return null, size);
+    }
+    /// One that was asked for before, if it is still here.
+    pub fn kept(s: *Store, k: u64) ?*Shot {
+        const x = s.shots.get(k) orelse return null;
+        s.clock += 1;
+        x.used = s.clock;
+        return x;
+    }
+
     fn add(s: *Store, kind: Kind, bytes: []const u8, fit: [2]u32) !*Shot {
         const x = try s.gpa.create(Shot);
         errdefer s.gpa.destroy(x);
@@ -174,7 +191,28 @@ pub const Store = struct {
         _ = linux.write(s.wake, std.mem.asBytes(&@as(u64, 1)), 8);
     }
 
+    fn drawPage(s: *Store, x: *Shot) !void {
+        const cut = std.mem.findScalar(u8, x.source, '\n').?;
+        const n = x.source[0..cut];
+        var w: [16]u8 = undefined;
+        var h: [16]u8 = undefined;
+        const r = try std.process.run(s.gpa, s.io, .{
+            .argv = &.{ "pdftoppm", "-png", "-singlefile", "-f", n, "-l", n, "-scale-to-x", try std.fmt.bufPrint(&w, "{d}", .{x.fit[0]}), "-scale-to-y", try std.fmt.bufPrint(&h, "{d}", .{x.fit[1]}), x.source[cut + 1 ..] },
+            .stdout_limit = .limited(256 << 20),
+            .stderr_limit = .limited(1 << 20),
+        });
+        errdefer s.gpa.free(r.stdout);
+        s.gpa.free(r.stderr);
+        const got = pngSize(r.stdout) orelse return error.NoPicture;
+        x.png = r.stdout;
+        x.w = got[0];
+        x.h = got[1];
+        x.wide = x.w;
+        x.tall = x.h;
+    }
+
     fn convert(s: *Store, x: *Shot) !void {
+        if (x.kind == .pdf) return s.drawPage(x);
         const from = try std.fmt.allocPrint(s.gpa, "{s}:-[0]", .{@tagName(x.kind)});
         defer s.gpa.free(from);
         const some = x.fit[0] > 0;
@@ -230,6 +268,26 @@ pub const Store = struct {
 
     /// Let go of what has not been shown for long.
     pub fn trim(s: *Store, t: *term.Term) !void {
+        defer s.mark = s.clock;
+        while (true) {
+            var n: usize = 0;
+            var old: ?u64 = null;
+            var used: u64 = s.mark + 1; // what shows now stays
+            var it = s.shots.iterator();
+            while (it.next()) |e| {
+                const x = e.value_ptr.*;
+                if (x.kind != .pdf) continue;
+                n += 1;
+                if (x.used < used and x.state.load(.acquire) != .working) {
+                    used = x.used;
+                    old = e.key_ptr.*;
+                }
+            }
+            if (n <= most_pages) break;
+            const x = s.shots.fetchRemove(old orelse break).?.value;
+            if (x.sent) try t.removeImage(x.id);
+            s.free(x);
+        }
         while (s.shots.count() > most_kept) {
             var old: ?u64 = null;
             var used: u64 = std.math.maxInt(u64);

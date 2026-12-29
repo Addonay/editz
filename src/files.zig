@@ -3,6 +3,8 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const Finder = @import("finder.zig").Finder;
+const Query = @import("finder.zig").Query;
 const text = @import("text.zig");
 
 const skip = [_][]const u8{ ".git", ".hg", ".svn", ".jj", ".zig-cache", "zig-cache", "zig-out", "node_modules", "target", "__pycache__", ".venv", "venv", ".next", ".turbo", ".cache", ".mypy_cache", ".pytest_cache", ".gradle", ".idea", "dist-newstyle" };
@@ -209,15 +211,14 @@ pub const Walker = struct {
     }
 };
 
-pub const Match = struct { path: []const u8, line: usize, col: usize, len: usize, text: []const u8 };
+pub const Match = struct { path: []const u8, line: usize, col: usize, len: usize, text: []const u8, mark: usize };
 
 /// Searches the text of every file a walker finds.
 pub const Grep = struct {
     gpa: Allocator,
     io: Io,
     walker: *Walker,
-    needle: []const u8,
-    nocase: bool,
+    q: Query,
     arena: std.heap.ArenaAllocator,
     found: Feed(Match),
     stop: std.atomic.Value(bool) = .init(false),
@@ -225,15 +226,23 @@ pub const Grep = struct {
     /// Files over `most` that were not searched.
     large: std.atomic.Value(u32) = .init(0),
     thread: ?std.Thread = null,
+    /// Open files with changes: what is on the screen counts, not the disk.
+    live: []const Live = &.{},
     pub const most = 16 << 20;
+    pub const Live = struct { path: []const u8, text: []const u8 };
 
-    pub fn start(gpa: Allocator, io: Io, walker: *Walker, needle: []const u8, nocase: bool) !*Grep {
+    pub fn start(gpa: Allocator, io: Io, walker: *Walker, needle: []const u8, like: *const Finder, live: []const Live) !*Grep {
         const g = try gpa.create(Grep);
         errdefer gpa.destroy(g);
-        const n = try gpa.dupe(u8, needle);
-        errdefer gpa.free(n);
-        g.* = .{ .gpa = gpa, .io = io, .walker = walker, .needle = n, .nocase = nocase, .arena = .init(gpa), .found = .{ .items = try gpa.alloc(Match, 5000) } };
+        var q: Query = .{ .gpa = gpa };
+        errdefer q.deinit();
+        try q.set(needle, like.ignores(needle), like.word, like.regex);
+        g.* = .{ .gpa = gpa, .io = io, .walker = walker, .q = q, .arena = .init(gpa), .found = .{ .items = try gpa.alloc(Match, 5000) } };
         errdefer gpa.free(g.found.items);
+        errdefer g.arena.deinit();
+        const own = try g.arena.allocator().dupe(Live, live);
+        for (own) |*x| x.* = .{ .path = try g.arena.allocator().dupe(u8, x.path), .text = try g.arena.allocator().dupe(u8, x.text) };
+        g.live = own;
         g.thread = try std.Thread.spawn(.{}, run, .{g});
         return g;
     }
@@ -243,7 +252,7 @@ pub const Grep = struct {
         if (g.thread) |t| t.join();
         g.arena.deinit();
         g.gpa.free(g.found.items);
-        g.gpa.free(g.needle);
+        g.q.deinit();
         g.gpa.destroy(g);
     }
 
@@ -267,7 +276,7 @@ pub const Grep = struct {
     }
 
     fn file(g: *Grep, rel: []const u8, buf: []u8) !bool {
-        const a = g.arena.allocator();
+        for (g.live) |x| if (std.mem.eql(u8, x.path, rel)) return g.look(rel, x.text);
         const abs = try std.fs.path.join(g.gpa, &.{ g.walker.root, rel });
         defer g.gpa.free(abs);
         const f = try Io.Dir.openFileAbsolute(g.io, abs, .{});
@@ -278,23 +287,29 @@ pub const Grep = struct {
             _ = g.large.fetchAdd(1, .monotonic);
             return true;
         }
-        const s = buf[0..try f.readPositionalAll(g.io, buf, 0)];
+        return g.look(rel, buf[0..try f.readPositionalAll(g.io, buf, 0)]);
+    }
+
+    fn look(g: *Grep, rel: []const u8, s: []const u8) !bool {
+        const a = g.arena.allocator();
         if (std.mem.findScalar(u8, s[0..@min(s.len, 1024)], 0) != null) return true;
         var at: usize = 0;
         var line: usize = 0;
         var counted: usize = 0;
-        while (text.find(s[at..], g.needle, g.nocase)) |i| {
+        while (try g.q.find(s, at, true)) |m| {
             if (g.stop.load(.monotonic)) return false;
-            const p = at + i;
+            const p = m.at;
             line += text.countNewlines(s[counted..p]);
             counted = p;
             const b = if (std.mem.findScalarLast(u8, s[0..p], '\n')) |x| x + 1 else 0;
             const e = std.mem.findScalarPos(u8, s, p, '\n') orelse s.len;
             // Keep the match in view on very long lines.
             const from = if (p - b > 200) p - 40 else b;
-            const shown = std.mem.trim(u8, s[from..@min(e, from + 300)], " \t\r");
-            if (!g.found.push(.{ .path = rel, .line = line, .col = p - b, .len = g.needle.len, .text = try a.dupe(u8, shown) })) return false;
-            at = e;
+            const row = s[from..@min(e, from + 300)];
+            const shown = std.mem.trim(u8, row, " \t\r");
+            const pad = @intFromPtr(shown.ptr) - @intFromPtr(row.ptr);
+            if (!g.found.push(.{ .path = rel, .line = line, .col = p - b, .len = m.end - m.at, .text = try a.dupe(u8, shown), .mark = @min((p - from) -| pad, shown.len) })) return false;
+            at = @max(e, m.end);
         }
         return true;
     }
@@ -313,6 +328,32 @@ pub fn fuzzy(query: []const u8, s: []const u8) ?i32 {
     const short: i32 = @intCast(@min(s.len, 400) / 4);
     if (score(query, s, base)) |x| return x + 60 - short;
     return if (score(query, s, 0)) |x| x - short else null;
+}
+
+/// Which letters of `s` were typed; empty when that is unknown.
+pub fn marks(a: Allocator, query: []const u8, s: []const u8) []const bool {
+    if (query.len == 0) return &.{};
+    const base = if (std.mem.findScalarLast(u8, s, '/')) |i| i + 1 else 0;
+    const from = if (score(query, s, base) != null) base else if (score(query, s, 0) != null) 0 else return &.{};
+    const on = a.alloc(bool, s.len) catch return &.{};
+    @memset(on, false);
+    // Better all together, where they are.
+    if (text.find(s[from..], query, true)) |k| {
+        @memset(on[from + k ..][0..query.len], true);
+        return on;
+    }
+    var q: usize = 0;
+    for (s[from..], from..) |c, i| {
+        while (q < query.len and query[q] == ' ') q += 1;
+        if (q == query.len) break;
+        if (std.ascii.toLower(c) != std.ascii.toLower(query[q])) continue;
+        on[i] = true;
+        q += 1;
+    }
+    return on;
+}
+pub fn fuzzyIn(query: []const u8, s: []const u8) bool {
+    return score(query, s, 0) != null;
 }
 
 fn score(query: []const u8, s: []const u8, from: usize) ?i32 {
@@ -368,7 +409,9 @@ test "tree, walker and grep" {
 
     const w = try Walker.start(gpa, io, root);
     defer w.destroy();
-    const g = try Grep.start(gpa, io, w, "needle", true);
+    var like: Finder = .init(gpa);
+    defer like.deinit();
+    const g = try Grep.start(gpa, io, w, "needle", &like, &.{});
     defer g.destroy();
     while (!g.done.load(.acquire)) try std.Thread.yield();
     try std.testing.expectEqual(2, w.found.slice().len);

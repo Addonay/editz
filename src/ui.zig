@@ -8,9 +8,14 @@ const canvas = @import("canvas.zig");
 const syntax = @import("syntax.zig");
 const files = @import("files.zig");
 const doc_mod = @import("doc.zig");
+const panes = @import("panes.zig");
+const folding = @import("rows.zig");
 const Doc = doc_mod.Doc;
 const Sel = doc_mod.Sel;
 const Finder = @import("finder.zig").Finder;
+const search = @import("search.zig");
+const picker = @import("picker.zig");
+const runner = @import("run.zig");
 const theme = @import("theme.zig");
 const Theme = theme.Theme;
 const settings = @import("settings.zig");
@@ -23,6 +28,7 @@ const gui = @import("gui.zig");
 const window = @import("window.zig");
 const icons = @import("icons.zig");
 const pages = @import("page.zig");
+const pdf = @import("pdf.zig");
 const pictures = @import("pictures.zig");
 const intel = @import("intel.zig");
 const git = @import("git.zig");
@@ -37,7 +43,7 @@ const key = term.key;
 
 // ---- commands --------------------------------------------------------------
 
-pub const Cmd = enum { projects, settings, themes, settings_file, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, git_panel, changes, next_change, prev_change, undo_change, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, quit };
+pub const Cmd = enum { projects, settings, themes, settings_file, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, quit };
 
 pub const Entry = struct { cmd: Cmd, title: []const u8, keys: []const Bind };
 
@@ -71,12 +77,24 @@ pub const commands = [_]Entry{
     .{ .cmd = .reopen, .title = "Reopen closed tab", .keys = &.{ altShift('t'), ctrlShift('t') } },
     .{ .cmd = .next_tab, .title = "Next tab", .keys = &.{ alt(key.right), ctrl(key.page_down) } },
     .{ .cmd = .prev_tab, .title = "Previous tab", .keys = &.{ alt(key.left), ctrl(key.page_up) } },
+    .{ .cmd = .tab_switcher, .title = "Go to a recent tab", .keys = &.{ ctrl('`'), ctrl(key.tab), ctrlShift(key.tab) } },
+    .{ .cmd = .split_right, .title = "Split right", .keys = &.{ ctrl('\\'), altShift('\\') } },
+    .{ .cmd = .split_down, .title = "Split down", .keys = &.{} },
+    .{ .cmd = .split_left, .title = "Split left", .keys = &.{} },
+    .{ .cmd = .split_up, .title = "Split up", .keys = &.{} },
+    .{ .cmd = .view_right, .title = "Go to the view on the right", .keys = &.{} },
+    .{ .cmd = .view_left, .title = "Go to the view on the left", .keys = &.{} },
+    .{ .cmd = .view_up, .title = "Go to the view above", .keys = &.{} },
+    .{ .cmd = .view_down, .title = "Go to the view below", .keys = &.{} },
+    .{ .cmd = .view_next, .title = "Go to the next view", .keys = &.{alt('w')} },
     .{ .cmd = .find, .title = "Find", .keys = &.{ctrl('f')} },
     .{ .cmd = .replace, .title = "Find and replace", .keys = &.{ctrl('h')} },
     .{ .cmd = .find_next, .title = "Next match", .keys = &.{.{ .code = key.f1 + 2 }} },
     .{ .cmd = .find_prev, .title = "Previous match", .keys = &.{.{ .code = key.f1 + 2, .mods = .{ .shift = true } }} },
     .{ .cmd = .grep, .title = "Search in all files", .keys = &.{ alt('f'), ctrlShift('f') } },
     .{ .cmd = .goto, .title = "Go to line", .keys = &.{ctrl('g')} },
+    .{ .cmd = .outline, .title = "Go to a name in this file", .keys = &.{ alt('o'), ctrlShift('o') } },
+    .{ .cmd = .symbols, .title = "Go to a name in the project", .keys = &.{ctrl('t')} },
     .{ .cmd = .sidebar, .title = "Show or hide sidebar", .keys = &.{ctrl('b')} },
     .{ .cmd = .side_flip, .title = "Move sidebar to the other side", .keys = &.{alt('b')} },
     .{ .cmd = .focus_tree, .title = "Go to sidebar", .keys = &.{ alt('e'), ctrlShift('e') } },
@@ -110,8 +128,8 @@ pub const commands = [_]Entry{
     .{ .cmd = .go_back, .title = "Go back", .keys = &.{ .{ .code = key.left, .mods = .{ .ctrl = true, .alt = true } }, ctrl('-') } },
     .{ .cmd = .documentation, .title = "Show documentation", .keys = &.{alt('k')} },
     .{ .cmd = .rename_symbol, .title = "Rename symbol", .keys = &.{.{ .code = key.f1 + 1 }} },
-    .{ .cmd = .suggest, .title = "Show suggestions", .keys = &.{ctrl(' ')} },
-    .{ .cmd = .signature, .title = "Show parameters", .keys = &.{ctrlShift(' ')} },
+    .{ .cmd = .suggest, .title = "Show suggestions", .keys = &.{alt('/')} },
+    .{ .cmd = .signature, .title = "Show parameters", .keys = &.{altShift('/')} },
     .{ .cmd = .actions, .title = "Fixes and code actions", .keys = &.{ctrl('.')} },
     .{ .cmd = .format, .title = "Format file", .keys = &.{altShift('f')} },
     .{ .cmd = .next_problem, .title = "Go to next problem", .keys = &.{.{ .code = key.f1 + 7 }} },
@@ -121,6 +139,11 @@ pub const commands = [_]Entry{
     .{ .cmd = .servers, .title = "Language servers", .keys = &.{} },
     .{ .cmd = .server_log, .title = "Language server log", .keys = &.{} },
     .{ .cmd = .restart_servers, .title = "Restart language servers", .keys = &.{} },
+    .{ .cmd = .run_file, .title = "Run this file", .keys = &.{ctrl(' ')} },
+    .{ .cmd = .run_project, .title = "Run the project", .keys = &.{ctrlShift(' ')} },
+    .{ .cmd = .run_again, .title = "Run the same again", .keys = &.{} },
+    .{ .cmd = .run_stop, .title = "Stop what is running", .keys = &.{} },
+    .{ .cmd = .run_panel, .title = "Show or hide the output panel", .keys = &.{alt('r')} },
     .{ .cmd = .bigger, .title = "Make code bigger", .keys = &.{ alt('='), ctrl('=') } },
     .{ .cmd = .smaller, .title = "Make code smaller", .keys = &.{alt('-')} },
     .{ .cmd = .normal_size, .title = "Code in the terminal's size", .keys = &.{ alt('0'), ctrl('0') } },
@@ -140,6 +163,14 @@ pub const commands = [_]Entry{
     .{ .cmd = .new_here, .title = "New file in this folder", .keys = &.{alt('n')} },
     .{ .cmd = .folder_here, .title = "New folder in this folder", .keys = &.{altShift('n')} },
     .{ .cmd = .fold_all, .title = "Close all folders in the sidebar", .keys = &.{} },
+    .{ .cmd = .code_fold, .title = "Fold", .keys = &.{ctrlShift('[')} },
+    .{ .cmd = .code_unfold, .title = "Unfold", .keys = &.{ctrlShift(']')} },
+    .{ .cmd = .code_toggle, .title = "Toggle fold", .keys = &.{} },
+    .{ .cmd = .code_fold_all, .title = "Fold all", .keys = &.{} },
+    .{ .cmd = .code_unfold_all, .title = "Unfold all", .keys = &.{} },
+    .{ .cmd = .code_fold_deep, .title = "Fold with everything inside", .keys = &.{} },
+    .{ .cmd = .code_unfold_deep, .title = "Unfold with everything inside", .keys = &.{} },
+    .{ .cmd = .wrap, .title = "Wrap long lines in this file", .keys = &.{altShift('z')} },
     .{ .cmd = .preview, .title = "Show or hide the preview", .keys = &.{ altShift('v'), ctrlShift('v') } },
     .{ .cmd = .as_text, .title = "Show as text, or as table or notebook", .keys = &.{alt('v')} },
     .{ .cmd = .note_run, .title = "Notebook: run cell", .keys = &.{.{ .code = key.enter, .mods = .{ .alt = true } }} },
@@ -155,6 +186,25 @@ pub const commands = [_]Entry{
     .{ .cmd = .note_delete, .title = "Notebook: delete cell", .keys = &.{} },
     .{ .cmd = .note_clear, .title = "Notebook: clear all outputs", .keys = &.{} },
     .{ .cmd = .quit, .title = "Quit", .keys = &.{ctrl('q')} },
+};
+
+/// Keys that come after Ctrl+K, with or without Ctrl; the same as in Zed.
+const Chord = struct { code: u21, cmd: Cmd, held: ?bool = null };
+const chords = [_]Chord{
+    .{ .code = 'l', .cmd = .code_toggle },
+    .{ .code = '0', .cmd = .code_fold_all },
+    .{ .code = 'j', .cmd = .code_unfold_all },
+    .{ .code = '[', .cmd = .code_fold_deep },
+    .{ .code = ']', .cmd = .code_unfold_deep },
+    .{ .code = 'z', .cmd = .wrap },
+    .{ .code = key.right, .cmd = .split_right, .held = false },
+    .{ .code = key.down, .cmd = .split_down, .held = false },
+    .{ .code = key.left, .cmd = .split_left, .held = false },
+    .{ .code = key.up, .cmd = .split_up, .held = false },
+    .{ .code = key.right, .cmd = .view_right, .held = true },
+    .{ .code = key.down, .cmd = .view_down, .held = true },
+    .{ .code = key.left, .cmd = .view_left, .held = true },
+    .{ .code = key.up, .cmd = .view_up, .held = true },
 };
 
 pub fn titleOf(c: Cmd) []const u8 {
@@ -239,8 +289,8 @@ pub const Box = struct {
     h: i32,
 };
 
-pub const Act = union(enum) { block, tab: usize, tab_close: usize, row: usize, side_head, side_edge, code, map, bar: BarId, item: usize, find_field, replace_field, cmd: Cmd, replace_one, replace_all, close_find, choice: u8, panel: panel.Act, intel: intel.Act, side: Side, name_field, git: changes.Act, table: table.Act, note: notebook.Act, page: pages.Act, menu: menu.Act };
-const Hit = struct { r: Rect, act: Act };
+pub const Act = union(enum) { block, tab: usize, tab_close: usize, row: usize, side_head, side_edge, code, map, bar: BarId, item: usize, find_field, replace_field, find: search.Act, pick: picker.Act, run: runner.Act, cmd: Cmd, crease: usize, unfold: usize, replace_one, replace_all, close_find, choice: u8, panel: panel.Act, intel: intel.Act, side: Side, name_field, git: changes.Act, table: table.Act, note: notebook.Act, page: pages.Act, menu: menu.Act, divider: panes.Edge };
+const Hit = struct { r: Rect, act: Act, pane: ?*panes.Pane = null };
 
 const Layer = struct {
     id: u32,
@@ -264,7 +314,6 @@ pub const Grid = struct {
     /// The picture that each row shows, 0 for none.
     shown: std.ArrayList(u32) = .empty,
     at: [2]f32 = .{ -1, -1 },
-    last_id: u32 = 100,
     frame: u32 = 0,
     paint: canvas.Canvas,
 
@@ -278,11 +327,10 @@ pub const Grid = struct {
 /// Where code is on screen, and the size of its cells.
 pub const Metrics = struct { x: f32 = 0, y: f32 = 0, cw: f32 = 1, ch: f32 = 1 };
 
-const map_image = 20;
-const picture_image = 21;
+/// Pictures of a view have its number added, which is at most 20.
+pub const map_image = 20;
+pub const picture_image = 45;
 
-const PickMode = enum { files, commands, grep, goto, projects, places, branches };
-const Item = struct { index: usize, score: i32 };
 const Side = enum { files, git };
 /// A name being typed in the sidebar, for a new file or an old one.
 const Naming = struct { kind: PromptKind, dir: bool, seen: bool = false };
@@ -290,8 +338,10 @@ const PromptKind = enum { close, quit, save_as, overwrite, replace, rename, disc
 
 /// What a scrollbar moves. `i` is the cell of a notebook.
 pub const BarId = struct {
-    of: enum { code, code_x, table, table_x, changes, changes_x, page, note, cell_x, out_x, tree, git, settings, choices },
+    of: enum { code, code_x, table, table_x, changes, changes_x, page, note, cell_x, out_x, tree, git, settings, choices, run },
     i: usize = 0,
+    /// The view it is in.
+    pane: u32 = 0,
 };
 const Bar = struct { id: BarId, track: Rect, thumb: Rect, max: f32, across: bool };
 
@@ -315,16 +365,32 @@ pub const App = struct {
     preview: ?usize = null,
     panel: panel.State = .{},
     g: gui.Gui,
-    grid: Grid,
-    /// Drawing goes to `grid` instead of the terminal.
+    /// The view that is in use; while others are drawn, the one of those.
+    p: *panes.Pane,
+    /// All of them, as rows and columns, and in reading order.
+    top: panes.Node,
+    views: std.ArrayList(*panes.Pane) = .empty,
+    last_axis: u32 = 0,
+    last_strip: u32 = 100,
+    /// Pictures of views that are gone.
+    dead: std.ArrayList(u32) = .empty,
+    /// The view that is being drawn, null for everything around them.
+    drawing: ?*panes.Pane = null,
+    hover_in: ?*panes.Pane = null,
+    divider: panes.Edge = .{ .axis = 0, .i = 0 },
+    /// A tab or a file on its way somewhere.
+    carry: ?panes.Carry = null,
+    /// The next file is only looked at.
+    glancing: bool = false,
+    /// The file from the sidebar that is on its way.
+    carried: []u8 = "",
+    /// Drawing goes to the grid of `p` instead of the terminal.
     /// The code being drawn is a cell that is not being edited.
     passive: bool = false,
     /// The cursor that was set before the code was drawn.
     outside: ?[2]i32 = null,
     in_grid: bool = false,
-    text: Metrics = .{},
     note_view: notebook.View = .{},
-    page: pages.State,
     pics: pictures.Store,
     menu: menu.State = .{},
     intel: intel.State,
@@ -349,26 +415,27 @@ pub const App = struct {
     walker: ?*files.Walker = null,
     grep: ?*files.Grep = null,
 
+    /// Every open file; which tabs they have is up to the views.
     docs: std.ArrayList(*Doc) = .empty,
-    active: usize = 0,
     side: Side = .files,
     naming: ?Naming = null,
     name_in: Input = .{},
     turn: u64 = 1,
     focus: enum { code, tree, name, git, message, find, replace, pick, prompt, settings } = .code,
 
-    find_open: bool = false,
-    replacing: bool = false,
     find_in: Input = .{},
     replace_in: Input = .{},
     finder: Finder,
+    search: search.State = .{},
+    pick: picker.State,
+    run: runner.State,
     /// A jump that waits for the scan to get there.
     want: enum { none, first, next, prev } = .none,
     scan: []u8,
 
-    mode: PickMode = .files,
+    mode: picker.Mode = .files,
     pick_in: Input = .{},
-    items: std.ArrayList(Item) = .empty,
+    items: std.ArrayList(picker.Item) = .empty,
     item: usize = 0,
     item_top: usize = 0,
     seen: usize = 0,
@@ -407,44 +474,40 @@ pub const App = struct {
         .ctl = .{ .id = 8, .z = -9 },
     }),
     paint: canvas.Canvas,
-    map_hash: u64 = 0,
-    map_shown: bool = false,
-    map_late: bool = false,
-    picture: ?*const Doc = null,
-    picture_box: Box = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     /// Forget what the terminal shows, after a resize.
     force: bool = true,
 
     hits: std.ArrayList(Hit) = .empty,
     hover: ?Act = null,
-    drag: enum { none, select, words, lines, edge, side, map, bar, slider } = .none,
+    drag: enum { none, select, words, lines, edge, side, map, bar, slider, divider, carry, run_edge, run_text } = .none,
     drag_from: Sel = .at(0),
     grip: f32 = 0,
     mouse: struct { x: f32 = 0, y: f32 = 0 } = .{},
+    /// The mouse is beside the text, where blocks can be folded.
+    over_gutter: bool = false,
+    /// Ctrl+K was pressed and another key is to follow.
+    chord: bool = false,
     /// The mouse was used, so its place is known.
     moused: bool = false,
     click: struct { at: i64 = 0, x: i32 = 0, y: i32 = 0, n: u32 = 0 } = .{},
-    code: Box = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
-    gutter: i32 = 0,
-    map: ?Rect = null,
-    map_first: usize = 0,
-    map_pitch: f32 = 3,
     bars: std.ArrayList(Bar) = .empty,
-    /// Where the view ends, in pixels; its last whole line can end before that.
-    floor: f32 = 0,
     /// The scrollbar being dragged.
     held: BarId = .{ .of = .code },
-    tab_left: i32 = 0,
     cursor: ?[2]i32 = null,
     last_disk: i64 = 0,
     last_input: i64 = 0,
     last_draw: i64 = 0,
     /// Go here once enough lines are known.
-    goto_line: ?struct { doc: *Doc, line: usize, col: usize } = null,
+    goto_line: ?struct { doc: *Doc, line: usize, col: usize, from: usize, version: u64 } = null,
+    /// Every file is being saved, also after a question about one.
+    all: bool = false,
     quit: bool = false,
 
     pub fn init(io: Io, gpa: Allocator, t: *term.Term, env: *const std.process.Environ.Map, root: []const u8, state_dir: ?[]const u8, settings_path: ?[]const u8) !App {
+        const first = try panes.create(gpa, 1);
         var a: App = .{
+            .p = first,
+            .top = .{ .pane = first },
             .io = io,
             .gpa = gpa,
             .t = t,
@@ -458,15 +521,16 @@ pub const App = struct {
             .tree = .init(gpa, io, root),
             .frame = .init(gpa),
             .paint = .{ .gpa = gpa },
-            .page = .{ .arena = .init(gpa) },
             .pics = .{ .gpa = gpa, .io = io },
             .g = .init(gpa),
-            .grid = .{ .paint = .{ .gpa = gpa } },
             .git = try .init(gpa, io, env, root, -1),
             .intel = .{ .client = .init(gpa, io, env, root), .place_arena = .init(gpa) },
-            .finder = .{ .gpa = gpa },
+            .finder = .init(gpa),
+            .pick = .init(gpa),
+            .run = .init(gpa),
             .scan = try gpa.alloc(u8, 256 * 1024),
         };
+        try a.views.append(gpa, first);
         a.git.wake = a.intel.client.wake;
         t.wake = a.intel.client.wake;
         a.pics.wake = a.intel.client.wake;
@@ -504,12 +568,11 @@ pub const App = struct {
         a.place_arena.deinit();
         a.panel.deinit(a.gpa);
         a.g.deinit();
-        a.page.deinit();
         a.pics.deinit();
-        a.grid.cells.deinit(a.gpa);
-        a.grid.strips.deinit(a.gpa);
-        a.grid.shown.deinit(a.gpa);
-        a.grid.paint.deinit();
+        panes.destroyTree(a.gpa, a.top);
+        a.views.deinit(a.gpa);
+        a.dead.deinit(a.gpa);
+        a.gpa.free(a.carried);
         a.gpa.free(a.menu.path);
         a.gpa.free(a.prompt_path);
         a.note_view.shown.deinit(a.gpa);
@@ -528,6 +591,9 @@ pub const App = struct {
         if (a.grep) |g| g.destroy();
         if (a.walker) |w| w.destroy();
         a.finder.deinit();
+        a.search.deinit(a.gpa);
+        a.pick.deinit(a.gpa);
+        a.run.deinit(a.gpa);
         a.gpa.free(a.scan);
         for ([_]*Input{ &a.find_in, &a.replace_in, &a.pick_in, &a.prompt_in, &a.name_in }) |in| in.buf.deinit(a.gpa);
         a.items.deinit(a.gpa);
@@ -585,7 +651,7 @@ pub const App = struct {
         a.th = .init(a.base(), spec, a.set.own_background, a.store.colorsOf(spec.name), a.set.rainbow);
         const plain = spec.colors.get(.background) == null and a.store.colorsOf(spec.name).get(.background) == null;
         try a.t.setColors(if (a.set.own_background and !plain) a.th.bg else null, if (plain) null else a.th.cursor);
-        a.map_hash = 0;
+        a.p.map_hash = 0;
         a.g.pickIcons(a);
     }
 
@@ -610,7 +676,7 @@ pub const App = struct {
         }
         a.finder.case = s.search_case;
         if (before != null and a.g.state != .unread and (before.?.ui_weight != s.ui_weight or before.?.code_weight != s.code_weight)) a.g.loadFonts(a);
-        if (before != null and before.?.search_case != s.search_case and a.find_open) try a.research(false);
+        if (before != null and before.?.search_case != s.search_case and a.p.find_open) try a.research(false);
         try a.t.setCursor(@as(u8, switch (s.cursor) {
             .block => 1,
             .underline => 3,
@@ -644,7 +710,7 @@ pub const App = struct {
 
     // ---- projects ----------------------------------------------------------
 
-    fn projectsPath(a: *App) ?[]u8 {
+    pub fn projectsPath(a: *App) ?[]u8 {
         return std.fs.path.join(a.gpa, &.{ a.state_dir orelse return null, "projects.json" }) catch null;
     }
 
@@ -655,15 +721,22 @@ pub const App = struct {
         var list: std.ArrayList(projects.File) = .empty;
         defer list.deinit(a.gpa);
         var active: usize = 0;
-        for (a.docs.items, 0..) |d, i| if (d.path) |p| {
-            if (i == a.active) active = list.items.len;
+        var arena: std.heap.ArenaAllocator = .init(a.gpa);
+        defer arena.deinit();
+        const index = arena.allocator().alloc(?usize, a.docs.items.len) catch return;
+        for (a.docs.items, index) |d, *at| {
+            at.* = null;
+            const p = d.path orelse continue;
+            if (d == a.file()) active = list.items.len;
+            at.* = list.items.len;
             list.append(a.gpa, .{ .path = p, .line = if (d.asleep) d.wake_line else d.buf.lineOf(d.main().head) }) catch return;
-        };
+        }
         projects.remember(a.gpa, a.io, path, .{
             .path = a.root,
             .at = @intCast(@divFloor(Io.Clock.real.now(a.io).nanoseconds, std.time.ns_per_s)),
             .active = active,
             .files = list.items,
+            .views = if (panes.many(a)) panes.save(a, arena.allocator(), a.top, index) catch null else null,
         }, !a.restored) catch {}; // only the list of recent projects suffers
     }
 
@@ -678,7 +751,9 @@ pub const App = struct {
         for (projects.load(arena.allocator(), a.io, path)) |p| if (std.mem.eql(u8, p.path, a.root)) {
             const wanted = if (p.active < p.files.len) p.files[p.active].path else "";
             // Only the tab in front is read; the others when they are shown.
-            for (p.files[0..@min(p.files.len, 100)]) |f| {
+            const got = try arena.allocator().alloc(?*Doc, @min(p.files.len, 100));
+            @memset(got, null);
+            for (p.files[0..got.len], got) |f, *to| {
                 _ = Io.Dir.cwd().statFile(a.io, f.path, .{}) catch continue; // gone by now
                 const known = for (a.docs.items) |d| {
                     if (d.path != null and std.mem.eql(u8, d.path.?, f.path)) break true;
@@ -687,12 +762,23 @@ pub const App = struct {
                 const d = try Doc.dozing(a.gpa, a.io, f.path, f.line);
                 errdefer d.destroy();
                 try a.docs.append(a.gpa, d);
+                to.* = d;
             }
-            var at = a.active;
-            for (a.docs.items, 0..) |d, i| if (d.path != null and std.mem.eql(u8, d.path.?, wanted)) {
-                at = i;
+            var used: ?*panes.Pane = null;
+            if (p.views) |v| try panes.restore(a, a.p, v, got, &used, 0);
+            for (got) |x| if (x) |d| {
+                for (a.views.items) |v| {
+                    if (v.indexOf(d) != null) break;
+                } else try a.p.tabs.append(a.gpa, d);
             };
-            if (a.docs.items.len > 0) try a.show(@min(at, a.docs.items.len - 1));
+            panes.sweep(a);
+            if (used) |v| if (std.mem.findScalar(*panes.Pane, a.views.items, v) != null) {
+                _ = a.look(v);
+            };
+            for (a.p.tabs.items, 0..) |d, i| if (used == null and d.path != null and std.mem.eql(u8, d.path.?, wanted)) {
+                a.p.front = i;
+            };
+            if (a.p.tabs.items.len > 0) try a.show(@min(a.p.front, a.p.tabs.items.len - 1));
         };
     }
 
@@ -711,6 +797,7 @@ pub const App = struct {
         a.git.root = root;
         a.changes.message.buf.clearRetainingCapacity();
         a.changes.message.cur = 0;
+        runner.forget(a);
         // The background threads read the old path.
         if (a.grep) |g| g.destroy();
         a.grep = null;
@@ -724,9 +811,8 @@ pub const App = struct {
         a.tree.hidden = a.set.hidden;
         a.row = 0;
         a.row_top = 0;
-        a.active = 0;
         a.focus = .code;
-        a.find_open = false;
+        a.p.find_open = false;
         _ = try a.tree.refresh();
         a.row = a.tree.rows.len;
         try a.restore();
@@ -734,7 +820,7 @@ pub const App = struct {
         a.say(false, "Opened {s}", .{std.fs.path.basename(root)});
     }
 
-    fn openProject(a: *App, path: []const u8) !void {
+    pub fn openProject(a: *App, path: []const u8) !void {
         if (std.mem.eql(u8, path, a.root)) return;
         const own = try a.gpa.dupe(u8, path);
         if (a.then_root) |x| a.gpa.free(x);
@@ -748,7 +834,7 @@ pub const App = struct {
     }
 
     /// `~/x` for a path in the home folder.
-    fn short(a: *App, path: []const u8) []const u8 {
+    pub fn short(a: *App, path: []const u8) []const u8 {
         const home = a.env.get("HOME") orelse return path;
         if (std.mem.eql(u8, home, path)) return "~";
         return if (files.relative(home, path)) |x| a.print("~/{s}", .{x}) else path;
@@ -780,7 +866,7 @@ pub const App = struct {
     }
 
     /// Recent projects, then their neighbours; or what a typed path leads to.
-    fn findPlaces(a: *App) !void {
+    pub fn findPlaces(a: *App) !void {
         _ = a.place_arena.reset(.retain_capacity);
         a.places = .empty;
         a.recent = 0;
@@ -834,7 +920,9 @@ pub const App = struct {
     }
     /// The file in the current tab.
     pub fn file(a: *App) ?*Doc {
-        return if (a.docs.items.len == 0) null else a.docs.items[a.active];
+        const d = a.p.file() orelse return null;
+        d.sit(a.p.slot);
+        return d;
     }
     /// Before a document that is not a tab goes away.
     pub fn forgetDoc(a: *App, d: *Doc) void {
@@ -858,7 +946,7 @@ pub const App = struct {
         try d.insert(.none, &.{s});
         d.saved_id = d.id;
         try a.docs.append(a.gpa, d);
-        try a.show(a.docs.items.len - 1);
+        try a.showDoc(d);
     }
 
     /// Move a file or folder to the desktop's trash.
@@ -891,6 +979,7 @@ pub const App = struct {
             error.NoComments => "this language has no comments",
             error.TooMuchToCopy => "over 256 MB is too much to copy",
             error.StillSaving => "still saving",
+            error.StillCounting => "still counting the lines of this file, try again in a moment",
             error.PathAlreadyExists => "a leftover temporary file is in the way",
             else => @errorName(e),
         };
@@ -898,7 +987,7 @@ pub const App = struct {
 
     // ---- main loop ---------------------------------------------------------
 
-    pub fn run(a: *App) !void {
+    pub fn loop(a: *App) !void {
         errdefer a.rescue();
         while (!a.quit) {
             try a.draw();
@@ -906,13 +995,13 @@ pub const App = struct {
             var wait: i32 = 1000;
             if (a.msg_len > 0) wait = @intCast(std.math.clamp(a.msg_until - now, 1, 1000));
             if (a.busy()) wait = 60;
-            if (a.map_late or a.drag == .select or a.drag == .words or a.drag == .lines) wait = 40;
+            if (a.mapLate() or a.drag == .select or a.drag == .words or a.drag == .lines) wait = 40;
             if (a.set.autosave == .delay) for (a.docs.items) |d| if (canAutosave(d)) {
                 wait = @min(wait, 200);
             };
             if (a.store.unsaved(a.set)) wait = @min(wait, 200);
-            wait = @min(wait, @min(notebook.patience(a), @min(intel.patience(a), changes.patience(a))));
-            const blinks = a.set.blink and a.grid.shown.items.len > 0 and a.focus == .code;
+            wait = @min(wait, @min(notebook.patience(a), @min(intel.patience(a), @min(runner.patience(a), changes.patience(a)))));
+            const blinks = a.set.blink and a.p.grid.shown.items.len > 0 and a.focus == .code;
             if (blinks) wait = @min(wait, @as(i32, @intCast(530 - @mod(now - a.last_input, 530))) + 1);
             if (a.finder.scanning()) wait = 0;
             // Work and events that change nothing visible do not redraw.
@@ -934,8 +1023,12 @@ pub const App = struct {
                     a.force = true;
                     if (a.t.wiped) {
                         a.t.wiped = false;
-                        a.grid.strips.clearRetainingCapacity();
-                        a.grid.shown.clearRetainingCapacity();
+                        for (a.views.items) |v| {
+                            v.grid.strips.clearRetainingCapacity();
+                            v.grid.shown.clearRetainingCapacity();
+                            v.picture = null;
+                        }
+                        a.dead.clearRetainingCapacity();
                         notebook.unsent(a);
                         a.pics.unsent();
                     }
@@ -994,7 +1087,8 @@ pub const App = struct {
         }
         if (a.goto_line) |g| if (!g.doc.buf.indexing() or g.line < g.doc.buf.lineCount()) {
             a.goto_line = null;
-            a.jump(g.doc, g.line, g.col, 0);
+            // Not when something else was done meanwhile.
+            if (g.doc.main().head == g.from and g.doc.version == g.version) a.jump(g.doc, g.line, g.col, 0);
             changed = true;
         };
         if (a.finder.scanning()) {
@@ -1014,21 +1108,22 @@ pub const App = struct {
         if (a.focus == .pick) {
             const n = if (a.mode == .files and a.walker != null) a.walker.?.found.slice().len else if (a.mode == .grep and a.grep != null) a.grep.?.found.slice().len else a.seen;
             if (n != a.seen) {
-                try a.filter();
+                try picker.filter(a);
                 changed = true;
             }
         }
         if (try intel.tick(a)) changed = true;
         if (try notebook.tick(a)) changed = true;
+        if (try runner.tick(a)) changed = true;
         if (a.pics.news()) changed = true;
         if (try changes.tick(a)) changed = true;
-        if (a.map_late and now - a.last_input > 35) changed = true;
+        if (a.mapLate() and now - a.last_input > 35) changed = true;
         if (a.drag == .select or a.drag == .words or a.drag == .lines) if (a.doc()) |d| {
-            const y = (a.mouse.y - a.text.y) / a.text.ch;
-            const top: f32 = @floatFromInt(a.code.y);
-            if (y < top) d.top -|= @intFromFloat(@ceil((top - y) / 2));
-            const bottom: f32 = @floatFromInt(a.code.y + a.code.h);
-            if (y >= bottom - 0.2) d.top = @min(d.top + @as(usize, @intFromFloat(@max(@ceil((y - bottom) / 2), 1))), d.buf.lineCount() - 1);
+            const y = (a.mouse.y - a.p.text.y) / a.p.text.ch;
+            const top: f32 = @floatFromInt(a.p.code.y);
+            if (y < top) folding.scroll(d, @intFromFloat(@ceil((top - y) / 2)), true, 1);
+            const bottom: f32 = @floatFromInt(a.p.code.y + a.p.code.h);
+            if (y >= bottom - 0.2) folding.scroll(d, @intFromFloat(@max(@ceil((y - bottom) / 2), 1)), false, 1);
             if (y < top or y >= bottom - 0.2) {
                 a.dragTo(d);
                 changed = true;
@@ -1040,7 +1135,7 @@ pub const App = struct {
         return changed;
     }
 
-    fn checkDisk(a: *App) !bool {
+    pub fn checkDisk(a: *App) !bool {
         notebook.syncAll(a);
         a.last_disk = a.t.now();
         var changed = try a.refreshTree();
@@ -1064,10 +1159,15 @@ pub const App = struct {
         return changed;
     }
 
+    fn mapLate(a: *const App) bool {
+        for (a.views.items) |v| if (v.map_late) return true;
+        return false;
+    }
+
     pub fn refreshTree(a: *App) !bool {
         const at = if (a.row < a.tree.rows.len) try a.gpa.dupe(u8, a.tree.rows[a.row].path) else null;
         defer if (at) |p| a.gpa.free(p);
-        if (!try a.tree.refresh()) return false;
+        if (a.drag == .carry or !try a.tree.refresh()) return false;
         a.git.stale = true;
         a.row = if (at == null) a.tree.rows.len else @min(a.row, a.tree.rows.len -| 1);
         if (at) |p| for (a.tree.rows, 0..) |r, i| if (std.mem.eql(u8, r.path, p)) {
@@ -1106,14 +1206,66 @@ pub const App = struct {
     // ---- documents ---------------------------------------------------------
 
     pub fn openPath(a: *App, path: []const u8) !void {
-        for (a.docs.items, 0..) |d, i| if (d.path) |p| if (std.mem.eql(u8, p, path)) return a.show(i);
+        for (a.docs.items) |d| if (d.path) |p| if (std.mem.eql(u8, p, path)) return a.showDoc(d);
         const d = Doc.open(a.gpa, a.io, path) catch |e| {
             return a.say(true, "Cannot open {s}: {s}", .{ std.fs.path.basename(path), explain(e) });
         };
         errdefer d.destroy();
         try a.docs.append(a.gpa, d);
         d.view = d.home();
-        try a.show(a.docs.items.len - 1);
+        try a.showDoc(d);
+    }
+    /// Open a file to look at it. Its tab goes to the next one that is
+    /// opened like this, unless it is used.
+    pub fn glanceAt(a: *App, path: []const u8) !void {
+        a.glancing = a.set.preview_tabs;
+        defer a.glancing = false;
+        try a.openPath(path);
+    }
+
+    /// Work with another view. Returns the one before.
+    pub fn look(a: *App, p: *panes.Pane) *panes.Pane {
+        const was = a.p;
+        a.p = p;
+        return was;
+    }
+    /// Go to another view.
+    pub fn enter(a: *App, p: *panes.Pane) !void {
+        if (a.p == p) return;
+        _ = a.look(p);
+        a.turn += 1;
+        p.turn = a.turn;
+        a.intel.closeComp(a.gpa);
+        a.intel.closeSig(a.gpa);
+        if (a.p.find_open) try a.research(false);
+        if (p.tabs.items.len > 0) try a.show(p.front);
+    }
+    /// Bring a file to the front, in this view if possible.
+    fn bring(a: *App, d: *Doc) void {
+        const at = if (a.p.indexOf(d) != null) a.p else for (a.views.items) |v| {
+            if (v.indexOf(d) != null) break v;
+        } else return;
+        _ = a.look(at);
+        at.front = at.indexOf(d).?;
+    }
+    /// Give a file a tab here, unless it has one, and go to it.
+    pub fn showDoc(a: *App, d: *Doc) !void {
+        const p = a.p;
+        if (p.indexOf(d)) |i| {
+            if (p.glance == d and !a.glancing) p.glance = null;
+            return a.show(i);
+        }
+        if (a.glancing) {
+            const old = p.glance;
+            p.glance = d;
+            if (old) |x| if (p.indexOf(x)) |i| if (!x.dirty() and x.job == null) {
+                p.tabs.items[i] = d;
+                a.dropped(p, x);
+                return a.show(i);
+            };
+        }
+        try p.tabs.append(a.gpa, d);
+        try a.show(p.tabs.items.len - 1);
     }
 
     /// Read the file of a tab that is only a name so far.
@@ -1131,10 +1283,12 @@ pub const App = struct {
     }
 
     pub fn show(a: *App, i: usize) !void {
-        a.active = i;
+        a.p.front = i;
         a.focus = .code;
-        try a.wake(a.docs.items[i]);
-        if (a.docs.items[i].path) |p| {
+        const d = a.file().?;
+        try a.wake(d);
+        if (d.path) |p| {
+            try picker.visited(a, p);
             try a.tree.reveal(p);
             _ = try a.refreshTree();
             for (a.tree.rows, 0..) |r, k| if (std.mem.eql(u8, r.path, p)) {
@@ -1142,34 +1296,80 @@ pub const App = struct {
             };
         }
         a.saw_row = false;
-        if (a.find_open) try a.research(false);
+        if (a.p.find_open) try a.research(false);
     }
 
+    /// Take away a tab. The file stays open while another view shows it.
+    pub fn closeTab(a: *App, p: *panes.Pane, d: *Doc) void {
+        const i = p.indexOf(d) orelse return;
+        _ = p.tabs.orderedRemove(i);
+        const front = p.front == i;
+        if (p.front > i or p.front == p.tabs.items.len) p.front -|= 1;
+        if (front) {
+            // Back to where one was before.
+            var last: u64 = 0;
+            for (p.tabs.items, 0..) |x, n| if (x.turn > last) {
+                last = x.turn;
+                p.front = n;
+            };
+        }
+        a.dropped(p, d);
+        if (p.tabs.items.len > 0) return;
+        p.find_open = false;
+        if (panes.many(a)) panes.remove(a, p);
+        if (a.p.tabs.items.len == 0 and a.focus != .tree) a.focus = .code;
+    }
+    /// A view has let go of a file.
+    fn dropped(a: *App, p: *panes.Pane, d: *Doc) void {
+        if (p.glance == d) p.glance = null;
+        if (p.picture == d) a.force = true;
+        d.unseat(p.slot);
+        for (a.views.items) |v| if (v.indexOf(d) != null) return;
+        a.destroyDoc(d);
+    }
+    /// Close it everywhere.
     pub fn closeDoc(a: *App, d: *Doc) void {
+        var i = a.views.items.len;
+        while (i > 0) {
+            i -= 1;
+            const p = a.views.items[i];
+            const last = for (a.views.items) |v| {
+                if (v != p and v.indexOf(d) != null) break false;
+            } else true;
+            if (p.indexOf(d) == null) continue;
+            a.closeTab(p, d);
+            if (last) return;
+        }
+    }
+    fn destroyDoc(a: *App, d: *Doc) void {
         const i = std.mem.findScalar(*Doc, a.docs.items, d) orelse return;
+        a.changes.blame_at = null;
         _ = a.docs.orderedRemove(i);
         a.forgetDoc(d);
         if (d.note) |n| for (n.cells.items) |c| a.forgetDoc(c.doc);
-        if (a.picture == d) a.force = true;
         a.git.forget(d);
         if (d.path) |p| if (a.gpa.dupe(u8, p)) |own| {
             a.closed.append(a.gpa, own) catch a.gpa.free(own);
         } else |_| {};
         d.destroy();
-        const front = a.active == i;
-        if (a.active > i or a.active == a.docs.items.len) a.active -|= 1;
-        if (front) {
-            // Back to where one was before.
-            var last: u64 = 0;
-            for (a.docs.items, 0..) |x, n| if (x.turn > last) {
-                last = x.turn;
-                a.active = n;
-            };
-        }
-        if (a.docs.items.len == 0) {
-            a.find_open = false;
-            if (a.focus != .tree) a.focus = .code;
-        }
+    }
+
+    /// Save what has a name. Goes on after a question is answered.
+    fn saveAll(a: *App) !void {
+        a.all = true;
+        var failed = false;
+        var nameless: usize = 0;
+        for (a.docs.items) |d| if (d.dirty() and d.job == null) {
+            if (d.path == null) {
+                nameless += 1;
+                continue;
+            }
+            if (try a.save(d, false)) continue;
+            if (a.focus == .prompt) return;
+            failed = true;
+        };
+        a.all = false;
+        if (!failed and nameless > 0) a.say(false, "{s} without a name {s} not saved", .{ if (nameless == 1) "A file" else a.print("{d} files", .{nameless}), if (nameless == 1) "is" else "are" });
     }
 
     pub fn save(a: *App, d: *Doc, sure: bool) !bool {
@@ -1217,6 +1417,8 @@ pub const App = struct {
                 } else |e| {
                     a.say(true, "Could not save {s}: {s}", .{ d.name(), explain(e) });
                     a.then = .nothing;
+                    // Never run what is not on the screen.
+                    a.run.due = false;
                 }
                 _ = try a.refreshTree();
             }
@@ -1242,7 +1444,7 @@ pub const App = struct {
     }
     /// Ask about one document, and show which one it is.
     fn askAbout(a: *App, d: *Doc, kind: PromptKind) void {
-        if (std.mem.findScalar(*Doc, a.docs.items, d)) |i| a.active = i;
+        a.bring(d);
         a.ask(kind);
         a.prompt_doc = d.uid;
     }
@@ -1252,9 +1454,9 @@ pub const App = struct {
         return null;
     }
 
-    fn jump(a: *App, d: *Doc, line: usize, col: usize, size: usize) void {
+    pub fn jump(a: *App, d: *Doc, line: usize, col: usize, size: usize) void {
         if (line >= d.buf.lineCount() and d.buf.indexing()) {
-            a.goto_line = .{ .doc = d, .line = line, .col = col };
+            a.goto_line = .{ .doc = d, .line = line, .col = col, .from = d.main().head, .version = d.version };
             if (line == std.math.maxInt(usize)) a.say(false, "Counting lines, then going to the end", .{}) else a.say(false, "Counting lines, then going to {d}", .{line + 1});
             return;
         }
@@ -1272,10 +1474,19 @@ pub const App = struct {
 
     // ---- find --------------------------------------------------------------
 
-    fn research(a: *App, go: bool) !void {
+    pub fn research(a: *App, go: bool) !void {
+        if (search.book(a)) |n| {
+            a.finder.within = null;
+            a.finder.phase = .done;
+            a.want = .none;
+            try a.finder.aim(a.find_in.buf.items);
+            if (!go) return search.look(a, n);
+            return search.step(a, n, .here);
+        }
         const d = a.doc() orelse return;
+        if (a.finder.doc != d) a.finder.within = null;
         try a.finder.start(d, a.find_in.buf.items, @min(if (go) a.drag_from.lo() else d.main().lo(), d.buf.len()));
-        a.want = if (go and a.find_in.buf.items.len > 0) .first else .none;
+        a.want = if (go and a.finder.q.usable()) .first else .none;
     }
 
     /// Carry out a waiting jump if the scan has found its answer.
@@ -1292,29 +1503,35 @@ pub const App = struct {
         switch (r) {
             .wait => return,
             .none => {},
-            .at => |p| {
-                d.select(.{ .anchor = p, .head = p + a.finder.needle.items.len });
+            .at => |m| {
+                d.select(.{ .anchor = m.at, .head = m.at + m.size });
                 d.reveal = .center;
             },
         }
         a.want = .none;
     }
 
-    fn step(a: *App, back: bool) !void {
-        const d = a.doc() orelse return;
+    pub fn step(a: *App, back: bool) !void {
         if (a.find_in.buf.items.len == 0) return a.openFind(false);
-        if (!a.finder.fresh(d) or !std.mem.eql(u8, a.finder.needle.items, a.find_in.buf.items)) try a.research(false);
+        if (search.book(a)) |n| {
+            try a.finder.aim(a.find_in.buf.items);
+            return search.step(a, n, if (back) .back else .next);
+        }
+        const d = a.doc() orelse return;
+        if (!a.finder.fresh(d) or !std.mem.eql(u8, a.finder.q.needle.items, a.find_in.buf.items)) try a.research(false);
         a.want = if (back) .prev else .next;
         a.settle();
     }
 
     fn openFind(a: *App, replacing: bool) !void {
         const d = a.doc() orelse return;
-        a.find_open = true;
-        a.replacing = replacing;
+        if (!search.possible(a)) return;
+        if (!a.p.find_open) a.finder.within = null;
+        a.p.find_open = true;
+        a.p.replacing = replacing;
         a.focus = .find;
-        a.drag_from = d.main();
-        const s = d.main();
+        const s = if (d.view == .notebook) doc_mod.Sel.at(0) else d.main();
+        a.drag_from = s;
         if (!s.empty() and s.hi() - s.lo() < 200 and d.buf.lineOf(s.lo()) == d.buf.lineOf(s.hi())) {
             var tmp: [200]u8 = undefined;
             try a.find_in.set(a.gpa, d.buf.read(s.lo(), tmp[0 .. s.hi() - s.lo()]));
@@ -1332,78 +1549,29 @@ pub const App = struct {
 
     fn replaceOne(a: *App) !void {
         const d = a.doc() orelse return;
-        if (locked(d)) |why| return a.say(true, "{s}", .{why});
-        const s = d.main();
-        const n = a.find_in.buf.items.len;
-        var tmp: [4096]u8 = undefined;
-        if (n > 0 and s.hi() - s.lo() == n) {
-            const got = d.buf.read(s.lo(), tmp[0..n]);
-            const same = if (a.finder.nocase) std.ascii.eqlIgnoreCase(got, a.find_in.buf.items) else std.mem.eql(u8, got, a.find_in.buf.items);
-            if (same) {
-                d.select(s);
-                try d.insert(.none, &.{a.replace_in.buf.items});
-            }
-        }
-        try a.step(false);
+        if (search.book(a) == null) if (locked(d)) |why| return a.say(true, "{s}", .{why});
+        return search.replaceOne(a);
     }
-
     fn replaceAll(a: *App) !void {
         const d = a.doc() orelse return;
-        if (locked(d)) |why| return a.say(true, "{s}", .{why});
-        if (!a.finder.fresh(d)) try a.research(false);
-        // Finish the scan here: the result must cover the whole text.
-        while (a.finder.scanning()) try a.finder.step(a.scan);
-        const all = try a.finder.all(a.gpa);
-        defer a.gpa.free(all);
-        try d.replaceAll(all, a.finder.needle.items.len, a.replace_in.buf.items);
-        if (a.finder.full) a.say(true, "Replaced the first {d} matches; there are more, so run it again", .{all.len}) else a.say(false, "Replaced {d} matches", .{all.len});
-        try a.research(false);
+        if (search.book(a) == null) if (locked(d)) |why| return a.say(true, "{s}", .{why});
+        return search.replaceAll(a);
     }
 
     // ---- picker ------------------------------------------------------------
 
-    pub fn openPicker(a: *App, mode: PickMode) !void {
-        if (mode == .goto and a.doc() == null) return;
-        a.mode = mode;
-        a.focus = .pick;
-        a.before_goto = if (mode == .goto) .{ .sel = a.doc().?.main(), .top = a.doc().?.top } else null;
-        a.item = 0;
-        a.item_top = 0;
-        a.hover = null;
-        if (mode == .grep) a.pick_in.all = a.pick_in.buf.items.len > 0 else a.pick_in.buf.clearRetainingCapacity();
-        a.pick_in.cur = a.pick_in.buf.items.len;
-        if (mode == .files or mode == .grep) {
-            // List again each time: files come and go.
-            if (a.grep) |g| g.destroy();
-            a.grep = null;
-            if (a.walker) |w| w.destroy();
-            a.walker = null;
-            a.walker = try .start(a.gpa, a.io, a.root);
-        }
-        try a.query();
-    }
-
-    fn query(a: *App) !void {
-        a.item = 0;
-        a.item_top = 0;
-        if (a.mode == .grep) {
-            if (a.grep) |g| g.destroy();
-            a.grep = null;
-            if (a.pick_in.buf.items.len >= 2) a.grep = try .start(a.gpa, a.io, a.walker.?, a.pick_in.buf.items, a.finder.ignores(a.pick_in.buf.items));
-        }
-        if (a.mode == .projects) try a.findPlaces();
-        if (a.mode == .goto) try a.peek();
-        try a.filter();
+    pub fn openPicker(a: *App, mode: picker.Mode) !void {
+        return picker.open(a, mode);
     }
 
     /// Show the line while its number is typed.
-    fn peek(a: *App) !void {
+    pub fn peek(a: *App) !void {
         const d = a.doc() orelse return;
         const q = a.pick_in.buf.items;
         const n = std.fmt.parseInt(usize, q[0 .. std.mem.findScalar(u8, q, ':') orelse q.len], 10) catch return a.unpeek();
         if (n > 0 and n <= d.buf.lineCount()) a.jump(d, n - 1, 0, 0);
     }
-    fn unpeek(a: *App) void {
+    pub fn unpeek(a: *App) void {
         const b = a.before_goto orelse return;
         const d = a.doc() orelse return;
         d.select(b.sel);
@@ -1411,93 +1579,31 @@ pub const App = struct {
         d.reveal = .no;
     }
 
-    pub fn filter(a: *App) !void {
-        a.items.clearRetainingCapacity();
-        const q = a.pick_in.buf.items;
-        switch (a.mode) {
-            .goto => {},
-            .grep => {
-                a.seen = if (a.grep) |g| g.found.slice().len else 0;
-                for (0..a.seen) |i| try a.items.append(a.gpa, .{ .index = i, .score = 0 });
-                return;
-            },
-            .projects => for (a.places.items, 0..) |p, i| {
-                const typed_path = q.len > 0 and (q[0] == '/' or q[0] == '~');
-                // Later ones are only neighbours, so they come after equals.
-                const s = if (typed_path) @as(i32, 0) else files.fuzzy(q, a.short(p)) orelse continue;
-                try a.items.append(a.gpa, .{ .index = i, .score = s });
-            },
-            .branches => {
-                var same = false;
-                for (a.git.branches.items, 0..) |p, i| {
-                    if (std.mem.eql(u8, p, q)) same = true;
-                    if (files.fuzzy(q, p)) |s| try a.items.append(a.gpa, .{ .index = i, .score = s });
-                }
-                if (q.len > 0 and !same) try a.items.append(a.gpa, .{ .index = a.git.branches.items.len, .score = -1000 });
-            },
-            .places => for (a.intel.places.items, 0..) |p, i| {
-                const s = files.fuzzy(q, a.print("{s} {s}", .{ p.text, p.path })) orelse continue;
-                try a.items.append(a.gpa, .{ .index = i, .score = s });
-            },
-            .commands => for (commands, 0..) |c, i| if (files.fuzzy(q, c.title)) |s| try a.items.append(a.gpa, .{ .index = i, .score = s }),
-            .files => {
-                const list = a.walker.?.found.slice();
-                a.seen = list.len;
-                for (list, 0..) |p, i| {
-                    if (q.len == 0 and i >= 500) break;
-                    if (files.fuzzy(q, p)) |s| try a.items.append(a.gpa, .{ .index = i, .score = s });
-                }
-            },
-        }
-        if (q.len > 0) std.mem.sort(Item, a.items.items, {}, struct {
-            fn less(_: void, x: Item, y: Item) bool {
-                return if (x.score != y.score) x.score > y.score else x.index < y.index;
-            }
-        }.less);
-        a.item = @min(a.item, a.items.items.len -| 1);
+    /// Whether git ignores a file of the project.
+    pub fn isIgnored(a: *App, rel: []const u8) bool {
+        if (!a.set.git or a.git.state != .ready) return false;
+        const p = std.fs.path.join(a.gpa, &.{ a.root, rel }) catch return false;
+        defer a.gpa.free(p);
+        return a.git.markOf(p, false) == .ignored;
     }
 
-    fn choose(a: *App) !void {
-        const q = a.pick_in.buf.items;
-        if (a.mode == .goto) {
-            a.focus = .code;
-            a.before_goto = null;
-            var it = std.mem.splitScalar(u8, q, ':');
-            const line = std.fmt.parseInt(usize, std.mem.trim(u8, it.next().?, " ,"), 10) catch return;
-            const col = std.fmt.parseInt(usize, it.next() orelse "1", 10) catch 1;
-            const d = a.doc() orelse return;
-            a.jump(d, line -| 1, 0, 0);
-            if (a.goto_line == null and col > 1) d.select(.at(d.posAt(@min(line -| 1, d.buf.lineCount() - 1), col - 1)));
-            d.reveal = .center;
-            return;
-        }
-        if (a.item >= a.items.items.len) return;
-        const i = a.items.items[a.item].index;
-        a.focus = .code;
-        switch (a.mode) {
-            .goto => {},
-            .projects => try a.openProject(a.places.items[i]),
-            .commands => try a.command(commands[i].cmd),
-            .branches => if (i < a.git.branches.items.len) try changes.switchTo(a, a.git.branches.items[i], false) else try changes.switchTo(a, q, true),
-            .places => try intel.visit(a, a.intel.places.items[i]),
-            .files => {
-                const p = try std.fs.path.join(a.gpa, &.{ a.root, a.walker.?.found.slice()[i] });
-                defer a.gpa.free(p);
-                try a.openPath(p);
-            },
-            .grep => {
-                const m = a.grep.?.found.slice()[i];
-                const p = try std.fs.path.join(a.gpa, &.{ a.root, m.path });
-                defer a.gpa.free(p);
-                try a.openPath(p);
-                if (a.doc()) |d| a.jump(d, m.line, m.col, m.len);
-            },
-        }
+    /// Whether a project can be opened beside this one.
+    pub fn canOpenWindow(a: *const App) bool {
+        return std.ascii.eqlIgnoreCase(a.env.get("TERM_PROGRAM") orelse "", "ghostty");
+    }
+    pub fn newWindow(a: *App, path: []const u8) !void {
+        const al = a.frame.allocator();
+        const exe = if (a.env.get("GHOSTTY_BIN_DIR")) |d| try std.fs.path.join(al, &.{ d, "ghostty" }) else "ghostty";
+        const own = try std.process.executablePathAlloc(a.io, al);
+        // It has to outlive this window.
+        var child = try std.process.spawn(a.io, .{ .argv = &.{ "setsid", "-f", exe, "-e", own, path }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+        const end = try child.wait(a.io);
+        if (end != .exited or end.exited != 0) return error.NotStarted;
     }
 
     // ---- clipboard ---------------------------------------------------------
 
-    fn toClipboard(a: *App, s: []const u8) !void {
+    pub fn toClipboard(a: *App, s: []const u8) !void {
         const w = &a.t.out.writer;
         try w.writeAll("\x1b]52;c;");
         try w.printBase64(s);
@@ -1547,7 +1653,7 @@ pub const App = struct {
     }
 
     fn pasteText(a: *App, raw: []const u8) !void {
-        if (raw.len == 0) return;
+        if (raw.len == 0 or a.intel.menu) return;
         switch (a.focus) {
             .find => {
                 try a.find_in.insert(a.gpa, raw);
@@ -1557,7 +1663,7 @@ pub const App = struct {
             .name => return a.name_in.insert(a.gpa, raw),
             .pick => {
                 try a.pick_in.insert(a.gpa, raw);
-                return a.query();
+                return picker.query(a);
             },
             .prompt => return a.prompt_in.insert(a.gpa, raw),
             .settings => return panel.typed(a, raw),
@@ -1602,6 +1708,7 @@ pub const App = struct {
     // ---- commands ----------------------------------------------------------
 
     pub fn command(a: *App, c: Cmd) anyerror!void {
+        if (c == .copy and try runner.copy(a)) return;
         // Keys pressed in the sidebar must not change a file beside it.
         switch (c) {
             .undo, .redo, .cut, .copy, .paste, .select_all, .select_line, .add_next, .add_all, .cursor_up, .cursor_down, .line_up, .line_down, .duplicate, .duplicate_up, .delete_line, .line_below, .line_above, .bracket, .grow, .shrink, .comment, .indent, .outdent, .undo_change, .rename_symbol, .format, .suggest, .signature, .actions => {
@@ -1621,6 +1728,22 @@ pub const App = struct {
             .commands => return a.openPicker(.commands),
             .grep => return a.openPicker(.grep),
             .goto => return a.openPicker(.goto),
+            .outline => {
+                const d = a.doc() orelse return;
+                if (d.view == .notebook) return a.say(false, "Press Enter to be in a cell first", .{});
+                if (d.view != .text or d.image != null) return a.say(false, "There are no names to list here", .{});
+                return a.openPicker(.outline);
+            },
+            .symbols => return a.openPicker(.symbols),
+            .tab_switcher => return a.openPicker(.tabs),
+            .run_file => return if (runner.canRun(a, false) or a.doc() == null) runner.start(a, false) else a.command(.suggest),
+            .run_project => return if (runner.canRun(a, true) or a.doc() == null) runner.start(a, true) else a.command(.signature),
+            .run_again => return runner.again(a),
+            .run_stop => return if (a.run.job != null) runner.stop(a) else a.say(false, "Nothing is running", .{}),
+            .run_panel => {
+                a.run.open = !a.run.open;
+                return;
+            },
             .projects => return a.openPicker(.projects),
             .settings => return panel.open(a, a.panel.page),
             .preview => return pages.toggle(a),
@@ -1641,8 +1764,9 @@ pub const App = struct {
                     try menu.atRow(a);
                     return menu.begin(a, .new_file);
                 }
-                try a.docs.append(a.gpa, try .create(a.gpa, a.io));
-                return a.show(a.docs.items.len - 1);
+                const blank: *Doc = try .create(a.gpa, a.io);
+                try a.docs.append(a.gpa, blank);
+                return a.showDoc(blank);
             },
             .sidebar => {
                 a.set.side_open = !a.set.side_open;
@@ -1676,10 +1800,7 @@ pub const App = struct {
                 return;
             },
             .save_all => {
-                for (a.docs.items) |d| if (d.dirty() and d.path != null and d.job == null) {
-                    if (!try a.save(d, false)) return;
-                };
-                return;
+                return a.saveAll();
             },
             .quit => {
                 if (a.then_root) |x| a.gpa.free(x);
@@ -1691,6 +1812,31 @@ pub const App = struct {
                 };
                 a.quit = true;
                 return;
+            },
+            .split_right, .split_down, .split_left, .split_up => {
+                const d = a.file() orelse return;
+                const v = try panes.split(a, a.p, switch (c) {
+                    .split_right => .right,
+                    .split_down => .down,
+                    .split_left => .left,
+                    else => .up,
+                }) orelse return panes.tooMany(a);
+                try a.enter(v);
+                return a.showDoc(d);
+            },
+            .view_right, .view_left, .view_up, .view_down => {
+                const v = panes.beside(a, a.p, switch (c) {
+                    .view_right => .right,
+                    .view_down => .down,
+                    .view_left => .left,
+                    else => .up,
+                }) orelse return;
+                return a.enter(v);
+            },
+            .view_next => {
+                const i = std.mem.findScalar(*panes.Pane, a.views.items, a.p) orelse return;
+                a.focus = .code;
+                return a.enter(a.views.items[(i + 1) % a.views.items.len]);
             },
             .servers => return intel.click(a, .servers),
             .server_log => return intel.anyLog(a),
@@ -1723,20 +1869,20 @@ pub const App = struct {
                 return a.prompt_in.set(a.gpa, if (whole.path) |p| files.relative(a.root, p) orelse p else "");
             },
             .close => {
+                const elsewhere = for (a.views.items) |v| {
+                    if (v != a.p and v.indexOf(whole) != null) break true;
+                } else false;
+                if (elsewhere) return a.closeTab(a.p, whole);
                 if (whole.dirty()) return a.ask(.close);
                 if (whole.job != null) return a.say(true, "Still saving {s}", .{whole.name()});
                 return a.closeDoc(whole);
             },
-            .next_tab => return a.show((a.active + 1) % a.docs.items.len),
-            .prev_tab => return a.show((a.active + a.docs.items.len - 1) % a.docs.items.len),
+            .next_tab => return a.show((a.p.front + 1) % a.p.tabs.items.len),
+            .prev_tab => return a.show((a.p.front + a.p.tabs.items.len - 1) % a.p.tabs.items.len),
             else => {},
         }
         const d = a.doc() orelse return;
         if (d.image != null) return;
-        switch (c) {
-            .find, .replace, .find_next, .find_prev => if (d.view == .notebook) return a.say(false, "Press Enter first: finding works inside one cell", .{}),
-            else => {},
-        }
         switch (c) {
             .find => return a.openFind(false),
             .definition => return intel.ask(a, .definition, d.main().head),
@@ -1770,7 +1916,7 @@ pub const App = struct {
                 const s = d.main();
                 const lo = d.buf.lineStart(d.buf.lineOf(s.lo()));
                 const l = d.buf.lineOf(s.hi());
-                return d.select(.{ .anchor = lo, .head = if (l + 1 < d.buf.lineCount()) d.buf.lineStart(l + 1) else d.buf.len() });
+                return d.select(.{ .anchor = lo, .head = if (d.buf.settled(l)) d.buf.after(l) orelse d.buf.len() else s.hi() });
             },
             .add_next, .add_all => {
                 if (!try d.addNext(c == .add_all)) a.say(false, "No more occurrences", .{});
@@ -1804,6 +1950,24 @@ pub const App = struct {
             .line_down => d.moveLines(true),
             .duplicate => d.duplicate(false),
             .duplicate_up => d.duplicate(true),
+            .code_fold => folding.close(d),
+            .code_unfold => {
+                _ = folding.open(d);
+            },
+            .code_toggle => if (folding.folded(d, d.buf.lineOf(d.main().head))) {
+                _ = folding.open(d);
+            } else folding.close(d),
+            .code_fold_all => folding.closeAll(d, null, null),
+            .code_unfold_all => {
+                d.folds.clearRetainingCapacity();
+                d.reveal = .yes;
+            },
+            .code_fold_deep => folding.deep(d, true),
+            .code_unfold_deep => folding.deep(d, false),
+            .wrap => {
+                d.wrapped = !a.wraps(d);
+                d.reveal = .yes;
+            },
             .line_below => d.openLine(false),
             .line_above => d.openLine(true),
             .delete_line => d.deleteLines(),
@@ -1826,6 +1990,11 @@ pub const App = struct {
                 try a.pasteText(s);
             },
             .key => |k| try a.press(k.code, k.mods),
+            // Letting go of Ctrl takes the tab, as in Zed.
+            .released => |code| {
+                if (a.focus != .pick or a.mode != .tabs or (code != key.left_ctrl and code != key.right_ctrl)) return false;
+                try picker.choose(a);
+            },
             .mouse => |m| return a.mouseEvent(m),
             .focus => |on| {
                 a.changes.focused = on;
@@ -1855,7 +2024,7 @@ pub const App = struct {
             .name => try a.name_in.insert(a.gpa, s),
             .pick => {
                 try a.pick_in.insert(a.gpa, s);
-                try a.query();
+                try picker.query(a);
             },
             .settings => try panel.typed(a, s),
             .prompt => if (a.hasField()) try a.prompt_in.insert(a.gpa, s) else try a.answer(std.ascii.toLower(s[0])),
@@ -1934,7 +2103,8 @@ pub const App = struct {
             .discard => if (c == 'd') try changes.discardNow(a),
             .overwrite => if (c == 'o') {
                 a.focus = .code;
-                _ = try a.save(d, true);
+                const ok = try a.save(d, true);
+                if (a.all and ok) try a.saveAll();
             } else if (c == 'r') {
                 a.focus = .code;
                 // Pretend to be clean so the disk version is taken; undo has ours.
@@ -1942,6 +2112,7 @@ pub const App = struct {
                 d.stamp = null;
                 d.conflict = false;
                 _ = try d.checkDisk();
+                if (a.all) try a.saveAll();
             },
             .close => if (c == 'd') {
                 a.focus = .code;
@@ -1957,8 +2128,8 @@ pub const App = struct {
             } else if (c == 's') {
                 a.focus = .code;
                 a.then = .nothing; // leave only once every save has started
-                for (a.docs.items, 0..) |x, i| if (x.dirty() and x.job == null) {
-                    a.active = i;
+                for (a.docs.items) |x| if (x.dirty() and x.job == null) {
+                    a.bring(x);
                     if (!try a.save(x, false)) return;
                 };
                 a.then = .quit;
@@ -1983,6 +2154,7 @@ pub const App = struct {
                 return;
             },
         };
+        changes.closeCard(a);
         if (a.focus == .code) {
             if (try intel.press(a, code, mods)) return;
             a.intel.closeCard(a.gpa);
@@ -2016,29 +2188,36 @@ pub const App = struct {
             if ((ours and !(mods.alt and code != key.backspace)) or (code == 'a' and mods.ctrl)) {
                 if (in.press(code, mods)) {
                     if (a.focus == .find) try a.research(true);
-                    if (a.focus == .pick) try a.query();
+                    if (a.focus == .pick) try picker.query(a);
                 }
                 return;
             }
             if (code == 'v' and mods.ctrl) return a.paste();
         }
+        if (a.focus == .find or a.focus == .replace) if (try search.press(a, code, mods)) return;
         switch (a.focus) {
             .pick => {
+                if (try picker.press(a, code, mods)) return;
                 const n = a.items.items.len;
+                defer if (a.focus == .pick) {
+                    a.pick.follow = true;
+                };
                 const page: usize = 10;
                 switch (code) {
-                    key.enter => return a.choose(),
+                    key.enter => return picker.choose(a),
                     key.up => if (n > 0) {
                         a.item = (a.item + n - 1) % n;
+                        try picker.moved(a);
                     },
                     key.down => if (n > 0) {
                         a.item = (a.item + 1) % n;
+                        try picker.moved(a);
                     },
                     // Go into the folder, to look for one inside it.
                     key.tab => if (a.mode == .projects and a.item < n) {
                         try a.pick_in.set(a.gpa, a.print("{s}/", .{a.short(a.places.items[a.items.items[a.item].index])}));
                         a.pick_in.all = false;
-                        return a.query();
+                        return picker.query(a);
                     },
                     key.page_up => a.item -|= page,
                     key.page_down => a.item = @min(a.item + page, n -| 1),
@@ -2055,7 +2234,7 @@ pub const App = struct {
                 key.down => return a.step(false),
                 key.up => return a.step(true),
                 key.tab => {
-                    a.replacing = true;
+                    a.p.replacing = true;
                     a.focus = if (a.focus == .find) .replace else .find;
                     return;
                 },
@@ -2086,11 +2265,26 @@ pub const App = struct {
             else => {},
         }
         if (a.focus == .tree) a.saw_row = false;
+        if (a.chord) {
+            a.chord = false;
+            a.msg_len = 0;
+            if (a.focus == .code and code >= '1' and code <= '9') {
+                const d = a.doc() orelse return;
+                if (d.view == .text) try folding.closeAll(d, code - '0', null);
+                return;
+            }
+            for (chords) |x| if (x.code == code and (x.held orelse mods.ctrl) == mods.ctrl) return a.command(x.cmd);
+            return;
+        }
         if (a.lookup(code, mods)) |c| return a.command(c);
+        if (code == 'k' and mods.ctrl and !mods.alt and !mods.shift) {
+            a.chord = true;
+            return a.say(false, "Ctrl+K …", .{});
+        }
         if (a.focus != .code) return;
         const d = a.doc() orelse return;
         if (d.image != null or d.view != .text) return;
-        const page: usize = @intCast(@max(a.code.h - 2, 1));
+        const page: usize = @intCast(@max(a.p.code.h - 2, 1));
         const motion: ?doc_mod.Motion = switch (code) {
             key.left => if (mods.ctrl) .word_left else .left,
             key.right => if (mods.ctrl) .word_right else .right,
@@ -2104,8 +2298,7 @@ pub const App = struct {
         };
         if (motion) |m| {
             if (mods.alt) return;
-            if (m == .page_up) d.top -|= page;
-            if (m == .page_down) d.top = @min(d.top + page, d.buf.lineCount() - 1);
+            if (m == .page_up or m == .page_down) folding.scroll(d, page, m == .page_up, 1);
             d.move(m, mods.shift, page);
             if (m == .finish and d.buf.indexing()) a.jump(d, std.math.maxInt(usize), 0, 0);
             return;
@@ -2138,20 +2331,28 @@ pub const App = struct {
             .name => a.unname(),
             .prompt => {
                 a.then = .nothing;
+                a.all = false;
                 a.focus = .code;
             },
             .pick => {
-                if (a.mode == .goto) a.unpeek();
+                if (a.pick.menu) {
+                    a.pick.menu = false;
+                    return;
+                }
+                picker.closed(a);
+                if (a.mode == .goto or a.mode == .outline) a.unpeek();
                 a.focus = .code;
             },
             .tree, .git, .message => a.focus = .code,
             .settings => {},
             .find, .replace => {
-                a.find_open = false;
+                a.p.find_open = false;
                 a.focus = .code;
             },
             .code => if (a.doc()) |d| {
-                if (d.sels.items.len > 1) d.select(d.main()) else if (a.find_open) a.find_open = false else if (!d.main().empty()) d.select(.at(d.main().head));
+                if (d.sels.items.len > 1) d.select(d.main()) else if (a.p.find_open) a.p.find_open = false else if (!d.main().empty()) d.select(.at(d.main().head)) else a.run.open = false;
+            } else {
+                a.run.open = false;
             },
         }
     }
@@ -2173,7 +2374,8 @@ pub const App = struct {
         } else |_| false;
         a.focus = .code;
         if (same) {
-            if (!try a.save(d, true)) a.then = .nothing;
+            // Choosing the same name says nothing about changes by others.
+            if (!try a.save(d, false)) a.then = .nothing;
             return;
         }
         if (!taken) return a.saveTo(d, p);
@@ -2230,61 +2432,74 @@ pub const App = struct {
     /// Make the mouse pointer fit what is under it.
     fn pointer(a: *App) !void {
         if (!a.moused) return;
+        const was = a.look(if (a.drag == .none) panes.under(a) orelse a.p else a.p);
+        defer _ = a.look(was);
         try a.t.setPointer(switch (a.drag) {
             .edge => "ew-resize",
             .side => "grabbing",
+            .carry => if (a.carry != null and a.carry.?.on) "grabbing" else "default",
+            .divider => a.divideShape(a.divider),
+            .run_edge => "ns-resize",
+            .run_text => "text",
             .select, .words, .lines => "text",
             .none => if (a.hitAt()) |act| switch (act) {
                 .code => blk: {
                     const d = a.doc() orelse break :blk "default";
                     if (d.image != null) break :blk "default";
-                    const from = a.text.x + @as(f32, @floatFromInt(a.code.x + a.gutter)) * a.text.cw;
+                    const from = a.p.text.x + @as(f32, @floatFromInt(a.p.code.x + a.p.gutter)) * a.p.text.cw;
                     break :blk if (d.view == .text and a.mouse.x < from) "default" else "text";
                 },
                 .find_field, .replace_field, .name_field => "text",
                 .side_edge => "ew-resize",
-                .cmd, .side, .tab_close, .choice, .replace_one, .replace_all, .close_find => "pointer",
+                .cmd, .crease, .unfold, .side, .tab_close, .choice, .replace_one, .replace_all, .close_find, .find => "pointer",
+                .pick => |x| if (x.do == .nothing) "default" else "pointer",
                 .git => |x| switch (x) {
                     .message => "text",
-                    .commit, .branch, .sync, .check => "pointer",
+                    .commit, .branch, .sync, .check, .see_commit, .copy_commit, .unshallow => "pointer",
                     else => "default",
                 },
                 .panel => |x| panel.pointer(x),
                 .note => |x| notebook.pointer(a, x),
-                .page => |x| if (x == .link) "pointer" else "default",
+                .page => |x| if (x != .nothing) "pointer" else "default",
                 .intel => |x| if (x == .card or x == .nothing) "default" else "pointer",
+                .divider => |e| a.divideShape(e),
+                .run => |x| switch (x.do) {
+                    .edge => "ns-resize",
+                    .text => "text",
+                    .nothing => "default",
+                    else => "pointer",
+                },
                 .table, .tab, .row, .side_head, .block, .map, .bar, .item, .menu => "default",
             } else "default",
             else => "default",
         });
     }
 
+    fn divideShape(a: *App, e: panes.Edge) []const u8 {
+        return if (panes.lies(a, e)) "ew-resize" else "ns-resize";
+    }
+
     pub fn textAt(a: *const App, d: *Doc) usize {
-        const y = @as(i32, @intFromFloat(@floor((a.mouse.y - a.text.y) / a.text.ch))) - a.code.y;
-        const line = @min(d.top + @as(usize, @intCast(std.math.clamp(y, 0, a.code.h - 1))), d.buf.lineCount() - 1);
+        const y = @as(i32, @intFromFloat(@floor((a.mouse.y - a.p.text.y) / a.p.text.ch))) - a.p.code.y;
+        const row = d.skip + @as(usize, @intCast(std.math.clamp(y, 0, @max(a.p.code.h - 1, 0))));
         // Round to the nearest gap between characters.
         const nudge: f32 = if (a.t.pixel_mouse) 0.4 else 0;
-        const x = @floor((a.mouse.x - a.text.x) / a.text.cw + nudge) - @as(f32, @floatFromInt(a.code.x + a.gutter));
-        var want = d.left + @as(usize, @intFromFloat(@max(x, 0)));
-        // Take out the hints in front of it.
-        if (d.hints.items.len > 0) {
-            const end = d.lineEnd(line);
-            var before: usize = 0;
-            for (d.hintsFrom(d.buf.lineStart(line))) |h| {
-                if (h.pos > end) break;
-                const col = d.colOf(h.pos) + before;
-                if (want <= col) break;
-                if (want < col + h.width) return h.pos;
-                before += h.width;
-            }
-            want -= before;
-        }
-        return d.posAt(line, want);
+        const x = @floor((a.mouse.x - a.p.text.x) / a.p.text.cw + nudge) - @as(f32, @floatFromInt(a.p.code.x + a.p.gutter));
+        const at = folding.step(d, .{ .head = d.top, .y = 0 }, row, false);
+        return folding.posOn(d, at, @as(isize, @intCast(d.left)) + @as(isize, @intFromFloat(@max(x, 0))));
+    }
+    /// Beside the text of the file that is being edited.
+    fn inGutter(a: *const App, act: ?Act) bool {
+        const x = act orelse return false;
+        return (x == .code or x == .crease) and a.mouse.x < a.p.text.x + @as(f32, @floatFromInt(a.p.code.x + a.p.gutter)) * a.p.text.cw;
     }
 
     fn mouseEvent(a: *App, m: term.Mouse) !bool {
         const scale: f32 = if (a.t.pixel_mouse) 1 else 0;
+        const before = a.mouse;
         a.mouse = if (scale == 1) .{ .x = m.x, .y = m.y } else .{ .x = (m.x + 0.5) * a.t.cw, .y = (m.y + 0.5) * a.t.ch };
+        // Some terminals tell where the mouse is again when a picture changes.
+        const still = !a.moused or std.meta.eql(before, a.mouse);
         const c = a.cellAt();
         const act = a.hitAt();
         a.moused = true;
@@ -2294,18 +2509,43 @@ pub const App = struct {
                     try a.dragging();
                     return true;
                 }
-                const same = std.meta.eql(act, a.hover);
+                const over = panes.under(a);
+                const from = a.look(over orelse a.p);
+                defer _ = a.look(from);
+                const other = over != a.hover_in;
+                a.hover_in = over;
+                const beside = a.inGutter(act);
+                const same = std.meta.eql(act, a.hover) and beside == a.over_gutter;
                 a.hover = act;
+                // As in Zed, the row under the mouse is the chosen one.
+                if (a.focus == .pick and !still) if (act) |x| if (x == .item) {
+                    a.item = x.item;
+                };
+                a.over_gutter = beside;
                 try a.pointer();
-                return intel.mouseMoved(a) or !same;
+                const gone = changes.mouseMoved(a);
+                return intel.mouseMoved(a) or gone or !same or other;
             },
             .release => {
                 const was = a.drag;
                 a.drag = .none;
+                if (was == .carry) if (a.carry) |x| {
+                    if (x.on) {
+                        a.carry.?.copy = m.mods.ctrl;
+                        try panes.drop(a);
+                    } else {
+                        a.carry = null;
+                        if (x.from == .row) try a.clickFile(x.n);
+                    }
+                };
                 try a.pointer();
                 return was != .none;
             },
-            .wheel_up, .wheel_down, .wheel_left, .wheel_right => return a.wheel(m, act),
+            .wheel_up, .wheel_down, .wheel_left, .wheel_right => {
+                const from = a.look(panes.under(a) orelse a.p);
+                defer _ = a.look(from);
+                return a.wheel(m, act);
+            },
             .press => {},
         }
         const now = a.t.now();
@@ -2319,6 +2559,7 @@ pub const App = struct {
         if (act == null or act.? != .intel) {
             // A click elsewhere puts these away, and still does its work.
             const was = a.intel.menu;
+            if (act == null or act.? != .git) changes.closeCard(a);
             a.intel.menu = false;
             a.intel.closeComp(a.gpa);
             a.intel.closeCard(a.gpa);
@@ -2333,16 +2574,23 @@ pub const App = struct {
             if (act == null or act.? != .block) try panel.close(a);
             return true;
         }
+        // A press anywhere in a view goes there.
+        if (a.focus != .pick and a.focus != .prompt) if (panes.under(a)) |v| if (v != a.p and (act == null or act.? != .divider)) {
+            const kept = a.focus;
+            try a.enter(v);
+            if (act == null) a.focus = .code else if (kept == .tree) a.focus = kept;
+        };
         const on = act orelse {
             if (a.focus == .pick) a.focus = .code;
             return true;
         };
         if (a.focus == .prompt and on != .choice and on != .block) return false;
-        if (a.focus == .pick and on != .item and on != .block) {
+        if (a.focus == .pick and on != .item and on != .block and on != .pick and !(on == .find and a.mode == .grep)) {
             a.focus = .code;
             return true;
         }
         if (a.focus == .name and on != .name_field) a.unname();
+        if (on != .run and on != .block) a.run.marked = .{ 0, 0 };
         if (m.button == .right and a.focus != .prompt and try menu.open(a, on)) return true;
         switch (on) {
             .block, .panel, .intel, .menu => {},
@@ -2354,16 +2602,33 @@ pub const App = struct {
             .tab => |i| if (m.button == .middle) {
                 try a.show(i);
                 try a.command(.close);
-            } else try a.show(i),
+            } else {
+                try a.show(i);
+                if (a.click.n == 2) a.p.glance = null;
+                a.lift(.{ .tab = .{ .pane = a.p, .doc = a.file().? } }, a.click.n);
+            },
+            .divider => |e| {
+                a.divider = e;
+                a.drag = .divider;
+                if (a.click.n == 2) panes.even(a, e);
+            },
             .tab_close => |i| {
                 try a.show(i);
                 try a.command(.close);
             },
             .row => |i| {
                 a.focus = .tree;
-                try a.activate(i);
-                // One click only shows a file; two go into it.
-                if (a.click.n == 1) a.focus = .tree;
+                if (a.tree.rows[i].dir) return if (a.activate(i)) blk: {
+                    a.focus = .tree;
+                    break :blk true;
+                } else |e| e;
+                // It opens when the button is let go, or goes along.
+                a.row = i;
+                a.saw_row = true;
+                const own = try a.gpa.dupe(u8, a.tree.rows[i].path);
+                a.gpa.free(a.carried);
+                a.carried = own;
+                a.lift(.row, a.click.n);
             },
             .side_head => {
                 // The empty part stands for the project's own folder.
@@ -2387,15 +2652,26 @@ pub const App = struct {
             .side_edge => a.drag = .edge,
             .item => |i| {
                 a.item = i;
-                try a.choose();
+                try picker.choose(a);
             },
             .find_field => a.focus = .find,
             .replace_field => a.focus = .replace,
             .cmd => |k| try a.command(k),
+            .crease => |line| if (a.doc()) |d| {
+                a.focus = .code;
+                try folding.toggle(d, @min(line, d.buf.lineCount() - 1));
+            },
+            .unfold => |pos| if (a.doc()) |d| {
+                a.focus = .code;
+                _ = folding.unhide(d, pos, pos);
+            },
+            .find => |x| if (a.focus == .pick) try picker.toggle(a, x) else try search.act(a, x),
+            .pick => |x| try picker.act(a, x),
+            .run => |x| try runner.click(a, x, a.click.n),
             .replace_one => try a.replaceOne(),
             .replace_all => try a.replaceAll(),
             .close_find => {
-                a.find_open = false;
+                a.p.find_open = false;
                 a.focus = .code;
             },
             .map => {
@@ -2425,13 +2701,26 @@ pub const App = struct {
                     a.drag = .select;
                     return true;
                 }
-                const in_gutter = a.mouse.x < a.text.x + @as(f32, @floatFromInt(a.code.x + a.gutter)) * a.text.cw;
+                const in_gutter = a.mouse.x < a.p.text.x + @as(f32, @floatFromInt(a.p.code.x + a.p.gutter)) * a.p.text.cw;
                 a.drag = if (in_gutter or a.click.n == 3) .lines else if (a.click.n == 2) .words else .select;
                 a.drag_from = if (a.drag == .words) d.wordAt(p) else .at(p);
                 a.dragTo(d);
             },
         }
         return true;
+    }
+
+    fn lift(a: *App, what: @FieldType(panes.Carry, "from"), n: u32) void {
+        a.carry = .{ .from = what, .x = a.mouse.x, .y = a.mouse.y, .n = n };
+        a.drag = .carry;
+    }
+    fn clickFile(a: *App, n: u32) !void {
+        const top = a.row_top;
+        if (n > 1) try a.openPath(a.carried) else try a.glanceAt(a.carried);
+        a.row_top = top;
+        a.saw_row = true;
+        // One click only shows a file; two go into it.
+        if (n == 1) a.focus = .tree;
     }
 
     fn dragTo(a: *App, d: *Doc) void {
@@ -2442,7 +2731,7 @@ pub const App = struct {
             .lines => blk: {
                 const l0 = d.buf.lineOf(@min(f.lo(), p));
                 const l1 = d.buf.lineOf(@max(f.hi(), p));
-                break :blk .{ .anchor = d.buf.lineStart(l0), .head = if (l1 + 1 < d.buf.lineCount()) d.buf.lineStart(l1 + 1) else d.buf.len() };
+                break :blk .{ .anchor = d.buf.lineStart(l0), .head = if (d.buf.settled(l1)) d.buf.after(l1) orelse d.buf.len() else @max(f.hi(), p) };
             },
             else => .{ .anchor = f.anchor, .head = p },
         };
@@ -2457,6 +2746,13 @@ pub const App = struct {
         switch (a.drag) {
             .none => {},
             .slider => try panel.slide(a),
+            .divider => panes.pullEdge(a),
+            .run_edge => runner.dragEdge(a),
+            .run_text => runner.dragText(a),
+            .carry => if (a.carry) |*c| {
+                const far = if (a.t.pixel_mouse) 5 * a.u() else 1;
+                if (@abs(a.mouse.x - c.x) > far or @abs(a.mouse.y - c.y) > far) c.on = true;
+            },
             .bar => a.pullBar(),
             .side => a.set.side_right = x > w / 2,
             .edge => {
@@ -2467,13 +2763,14 @@ pub const App = struct {
                 const d = a.doc() orelse return;
                 switch (a.drag) {
                     .map => {
-                        const r = a.map orelse return;
-                        const lines = d.buf.lineCount();
-                        const shown = r.h / a.map_pitch;
-                        const half = @as(f32, @floatFromInt(a.code.h)) / 2;
+                        const r = a.p.map orelse return;
+                        const lines = folding.count(d);
+                        const shown = r.h / a.p.map_pitch;
+                        const half = @as(f32, @floatFromInt(a.p.code.h)) / 2;
                         if (@as(f32, @floatFromInt(lines)) <= shown) {
-                            d.top = @intFromFloat(std.math.clamp((a.mouse.y - r.y) / a.map_pitch - half, 0, @as(f32, @floatFromInt(lines - 1))));
-                        } else a.scrollTo(d, (a.mouse.y - r.y - half * a.map_pitch) / @max(r.h - 2 * half * a.map_pitch, 1));
+                            d.top = folding.lineAt(d, @intFromFloat(std.math.clamp((a.mouse.y - r.y) / a.p.map_pitch - half, 0, @as(f32, @floatFromInt(lines - 1)))));
+                            d.skip = 0;
+                        } else a.scrollTo(d, (a.mouse.y - r.y - half * a.p.map_pitch) / @max(r.h - 2 * half * a.p.map_pitch, 1));
                     },
                     else => a.dragTo(d),
                 }
@@ -2485,14 +2782,16 @@ pub const App = struct {
 
     /// Draw a scrollbar in `track` and let it be dragged. It stands for
     /// `value` of `max`, and `share` of everything can be seen.
-    pub fn addBar(a: *App, id: BarId, track: Rect, across: bool, value: usize, max: usize, share: f32) void {
-        const always = id.of == .tree or id.of == .git;
+    pub fn addBar(a: *App, id0: BarId, track: Rect, across: bool, value: usize, max: usize, share: f32) void {
+        const always = id0.of == .tree or id0.of == .git;
+        var id = id0;
+        if (a.drawing) |v| id.pane = v.slot;
         if (max == 0 or (!a.set.scrollbar and !always)) return;
         const k = a.u();
         const top: f32 = @floatFromInt(max);
         const at = @min(@as(f32, @floatFromInt(value)) / top, 1);
         const long = if (across) track.w else track.h;
-        const size = std.math.clamp(long * share, @min(a.text.ch, long), long);
+        const size = std.math.clamp(long * share, @min(a.p.text.ch, long), long);
         const thick = if (a.t.graphics) @max(2.5 * k, 3) else if (across) track.h else track.w;
         const thumb: Rect = if (across)
             .{ .x = track.x + (track.w - size) * at, .y = track.y + (track.h - thick) / 2, .w = size, .h = thick }
@@ -2518,14 +2817,14 @@ pub const App = struct {
     /// Where a bar at the right of a view goes, down to the end of the view.
     pub fn column(a: *const App, b: Box) Rect {
         const r = a.px(b);
-        return .{ .x = r.right() - a.text.cw, .y = r.y, .w = a.text.cw, .h = a.floor - r.y };
+        return .{ .x = r.right() - a.p.text.cw, .y = r.y, .w = a.p.text.cw, .h = a.p.floor - r.y };
     }
     /// Where a bar at the bottom of a view goes, whose last row is `line`.
     pub fn lane(a: *const App, line: Box) Rect {
         const r = a.px(line);
         if (!a.t.graphics) return r;
         const h = 8 * a.u();
-        return .{ .x = r.x, .y = a.floor - h, .w = r.w, .h = h };
+        return .{ .x = r.x, .y = a.p.floor - h, .w = r.w, .h = h };
     }
 
     fn barOf(a: *const App, id: BarId) ?Bar {
@@ -2545,12 +2844,21 @@ pub const App = struct {
     }
     fn pullBar(a: *App) void {
         const b = a.barOf(a.held) orelse return;
+        const was = a.look(for (a.views.items) |v| {
+            if (v.slot == b.id.pane) break v;
+        } else a.p);
+        defer _ = a.look(was);
         const f = if (b.across) (a.mouse.x - a.grip - b.track.x) / @max(b.track.w - b.thumb.w, 1) else (a.mouse.y - a.grip - b.track.y) / @max(b.track.h - b.thumb.h, 1);
         const v = @round(@as(f64, b.max) * std.math.clamp(@as(f64, f), 0, 1));
         const n: usize = @intFromFloat(v);
         switch (b.id.of) {
             .tree => a.row_top = n,
             .git => a.changes.top = n,
+            .run => {
+                a.run.top = n;
+                a.run.skip = 0;
+                a.run.follow = false;
+            },
             .settings => {
                 a.panel.scroll = @floatCast(v);
                 a.panel.follow = false;
@@ -2562,7 +2870,12 @@ pub const App = struct {
             else => {
                 const d = a.file() orelse return;
                 switch (b.id.of) {
-                    .code, .table => d.top = n,
+                    .code => {
+                        const to = folding.rowAt(d, n);
+                        d.top = to.head;
+                        d.skip = to.y;
+                    },
+                    .table => d.top = n,
                     .code_x => d.left = n,
                     .table_x => d.table.left = n,
                     .changes, .page => d.view_top = n,
@@ -2583,12 +2896,13 @@ pub const App = struct {
     }
 
     pub fn maxTop(a: *const App, d: *const Doc) usize {
-        const keep: usize = @intCast(@max(@divFloor(a.code.h, 2), 1));
-        return d.buf.lineCount() -| keep;
+        const keep: usize = @intCast(@max(@divFloor(a.p.code.h, 2), 1));
+        return folding.count(d) -| keep;
     }
     fn scrollTo(a: *App, d: *Doc, f: f32) void {
         const max: f64 = @floatFromInt(a.maxTop(d));
-        d.top = @intFromFloat(@round(max * std.math.clamp(@as(f64, f), 0, 1)));
+        d.top = folding.lineAt(d, @intFromFloat(@round(max * std.math.clamp(@as(f64, f), 0, 1))));
+        d.skip = 0;
     }
 
     fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
@@ -2598,7 +2912,7 @@ pub const App = struct {
             panel.wheel(a, up);
             return true;
         }
-        if (m.kind != .wheel_left and m.kind != .wheel_right and intel.wheel(a, up)) return true;
+        if (m.kind != .wheel_left and m.kind != .wheel_right and (changes.wheelCard(a, up) or intel.wheel(a, up))) return true;
         if (m.mods.ctrl) {
             a.zoom(if (up) 1 else -1);
             return true;
@@ -2614,8 +2928,15 @@ pub const App = struct {
             changes.wheel(a, up);
             return true;
         };
+        if (act) |x| if (x == .run or x == .bar and x.bar.of == .run) {
+            if (!flat) runner.scroll(a, up, @intCast(a.set.wheel));
+            return !flat;
+        };
         if (a.focus == .pick) {
-            if (up) a.item -|= 3 else a.item = @min(a.item + 3, a.items.items.len -| 1);
+            if (a.g.ready(a)) {
+                const by = 60 * window.unit(a);
+                a.pick.y = @max(a.pick.y + if (up) -by else by, 0);
+            } else if (up) a.item -|= 3 else a.item = @min(a.item + 3, a.items.items.len -| 1);
             return true;
         }
         if (act) |x| if (x == .row or x == .side_head) {
@@ -2633,8 +2954,12 @@ pub const App = struct {
             return true;
         }
         if (d.view == .preview) {
+            if (across and d.is_pdf) {
+                pdf.sideways(a, d, up);
+                return true;
+            }
             if (flat) return false;
-            pages.wheel(a, d, up, m.mods.alt);
+            pages.wheel(a, d, up, m.mods);
             return true;
         }
         if (d.view == .notebook and across) return notebook.slide(a, d, up);
@@ -2652,7 +2977,7 @@ pub const App = struct {
             return true;
         }
         const n: usize = @intCast(if (m.mods.alt) a.set.wheel * 10 else a.set.wheel);
-        if (up) d.top -|= n else d.top = @min(d.top + n, a.maxTop(d));
+        folding.scroll(d, n, up, @intCast(@max(@divFloor(a.p.code.h, 2), 1)));
         return true;
     }
 
@@ -2667,7 +2992,7 @@ pub const App = struct {
     }
 
     pub fn px(a: *const App, b: Box) Rect {
-        const m: Metrics = if (a.in_grid) a.text else .{ .cw = a.t.cw, .ch = a.t.ch };
+        const m: Metrics = if (a.in_grid) a.p.text else .{ .cw = a.t.cw, .ch = a.t.ch };
         return .{
             .x = m.x + @as(f32, @floatFromInt(b.x)) * m.cw,
             .y = m.y + @as(f32, @floatFromInt(b.y)) * m.ch,
@@ -2676,10 +3001,10 @@ pub const App = struct {
         };
     }
     pub fn cell(a: *App, x: i32, y: i32) ?*term.Cell {
-        return if (a.in_grid) a.grid.cell(x, y) else a.t.cell(x, y);
+        return if (a.in_grid) a.p.grid.cell(x, y) else a.t.cell(x, y);
     }
     pub fn write(a: *App, x: i32, y: i32, max: i32, style: Style, s: []const u8) i32 {
-        return if (a.in_grid) term.Term.write(&a.grid, x, y, max, style, s) else a.t.put(x, y, max, style, s);
+        return if (a.in_grid) term.Term.write(&a.p.grid, x, y, max, style, s) else a.t.put(x, y, max, style, s);
     }
     /// Smallest comfortable distance, about 2 px on a normal screen.
     pub fn u(a: *const App) f32 {
@@ -2690,7 +3015,7 @@ pub const App = struct {
         return a.write(x, y, max, .{ .fg = color }, s);
     }
     pub fn hit(a: *App, b: Box, act: Act) void {
-        a.hits.append(a.gpa, .{ .r = a.px(b), .act = act }) catch {};
+        a.hits.append(a.gpa, .{ .r = a.px(b), .act = act, .pane = a.drawing }) catch {};
     }
     /// Like `px`, but on to the window's edge if the box ends at the last column.
     pub fn toEdge(a: *const App, b: Box) Rect {
@@ -2699,10 +3024,13 @@ pub const App = struct {
         return r;
     }
     pub fn hitRect(a: *App, r: Rect, act: Act) void {
-        a.hits.append(a.gpa, .{ .r = r, .act = act }) catch {};
+        a.hits.append(a.gpa, .{ .r = r, .act = act, .pane = a.drawing }) catch {};
     }
     pub fn hovered(a: *const App, act: Act) bool {
-        return if (a.hover) |h| std.meta.eql(h, act) else false;
+        if (a.drawing != null and a.drawing != a.hover_in) return false;
+        var h = a.hover orelse return false;
+        if (h == .bar and act == .bar) h.bar.pane = act.bar.pane;
+        return std.meta.eql(h, act);
     }
     pub fn print(a: *App, comptime fmt: []const u8, args: anytype) []const u8 {
         return std.fmt.allocPrint(a.frame.allocator(), fmt, args) catch "";
@@ -2777,14 +3105,14 @@ pub const App = struct {
         const area = a.px(body);
         const cw = @max(@round(a.g.width(.code, size, "0")), 3);
         const ch = if (a.set.code_size > 0) @max(@round(size * a.set.lineHeight()), 6) else a.t.ch;
-        const g = &a.grid;
+        const g = &a.p.grid;
         g.cols = @intFromFloat(@max(@floor(area.w / cw), 1));
         g.rows = @intFromFloat(@max(@floor(area.h / ch), 1));
         g.size = size;
         g.cells.clearRetainingCapacity();
         g.cells.appendNTimes(a.gpa, .{}, @intCast(g.cols * g.rows)) catch return;
-        a.text = .{ .x = area.x, .y = area.y, .cw = cw, .ch = ch };
-        a.code = .{ .x = 0, .y = 0, .w = g.cols, .h = g.rows };
+        a.p.text = .{ .x = area.x, .y = area.y, .cw = cw, .ch = ch };
+        a.p.code = .{ .x = 0, .y = 0, .w = g.cols, .h = g.rows };
         a.in_grid = true;
         a.outside = a.cursor;
         a.cursor = null;
@@ -2811,17 +3139,17 @@ pub const App = struct {
             };
         }
         a.in_grid = false;
-        a.grid.frame += 1;
+        a.p.grid.frame += 1;
     }
 
     fn flushGrid(a: *App) !void {
-        const g = &a.grid;
-        const on = a.text.x != 0 or a.text.y != 0 or a.text.cw != a.t.cw or a.text.ch != a.t.ch;
+        const g = &a.p.grid;
+        const on = a.p.text.x != 0 or a.p.text.y != 0 or a.p.text.cw != a.t.cw or a.p.text.ch != a.t.ch;
         const rows: usize = if (on and a.doc() != null) @intCast(g.rows) else 0;
-        if (a.force or g.at[0] != a.text.x or g.at[1] != a.text.y) {
+        if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y) {
             for (g.shown.items, 0..) |id, y| if (id != 0) try a.t.unplace(id, @intCast(y + 1));
             g.shown.clearRetainingCapacity();
-            g.at = .{ a.text.x, a.text.y };
+            g.at = .{ a.p.text.x, a.p.text.y };
         }
         while (g.shown.items.len > rows) {
             const id = g.shown.pop().?;
@@ -2835,7 +3163,7 @@ pub const App = struct {
             var id: u32 = 0;
             if (n > 0) {
                 var h: std.hash.Wyhash = .init(3);
-                h.update(std.mem.asBytes(&[_]f32{ g.size, a.text.cw, a.text.ch }));
+                h.update(std.mem.asBytes(&[_]f32{ g.size, a.p.text.cw, a.p.text.ch }));
                 h.update(std.mem.asBytes(&a.g.version));
                 for (cells[0..n]) |c| {
                     h.update(std.mem.asBytes(&[_]u32{ c.cp, c.mark }));
@@ -2845,17 +3173,17 @@ pub const App = struct {
                 const e = try g.strips.getOrPut(a.gpa, h.final());
                 if (!e.found_existing) {
                     errdefer _ = g.strips.removeByPtr(e.key_ptr);
-                    g.last_id += 1;
-                    e.value_ptr.* = .{ .id = g.last_id, .frame = g.frame };
+                    a.last_strip += 1;
+                    e.value_ptr.* = .{ .id = a.last_strip, .frame = g.frame };
                     try a.paintStrip(cells[0..n]);
-                    try a.t.upload(g.last_id, &g.paint);
+                    try a.t.upload(a.last_strip, &g.paint);
                 }
                 e.value_ptr.frame = g.frame;
                 id = e.value_ptr.id;
             }
             if (g.shown.items[y] == id) continue;
             if (g.shown.items[y] != 0) try a.t.unplace(g.shown.items[y], @intCast(y + 1));
-            if (id != 0) try a.t.place(id, @intCast(y + 1), -20, a.text.x, a.text.y + @as(f32, @floatFromInt(y)) * a.text.ch);
+            if (id != 0) try a.t.place(id, @intCast(y + 1), -20, a.p.text.x, a.p.text.y + @as(f32, @floatFromInt(y)) * a.p.text.ch);
             g.shown.items[y] = id;
         }
         // Keep a few screens' worth, for scrolling back.
@@ -2871,8 +3199,8 @@ pub const App = struct {
     }
 
     fn paintStrip(a: *App, cells: []const term.Cell) !void {
-        const g = &a.grid;
-        const m = a.text;
+        const g = &a.p.grid;
+        const m = a.p.text;
         try g.paint.reset(@intFromFloat(@as(f32, @floatFromInt(cells.len)) * m.cw + m.cw / 2), @intFromFloat(m.ch));
         const face = a.g.faces.getPtr(.code);
         const slanted = a.g.faces.getPtr(.italic);
@@ -2972,7 +3300,7 @@ pub const App = struct {
     }
 
     /// A drawing and colour for a file that the icon theme does not have.
-    fn symbolOf(name: []const u8) struct { gui.Sym, u24 } {
+    pub fn symbolOf(name: []const u8) struct { gui.Sym, u24 } {
         const Kind = struct { []const u8, gui.Sym, u24 };
         const looks = [_]Kind{
             .{ ".zig .zon", .code, 0xf7a41d },     .{ ".rs", .code, 0xde7a4f },                         .{ ".ts .tsx .mts", .code, 0x4b8fe2 },                       .{ ".js .jsx .mjs .cjs", .code, 0xe8c94a },
@@ -3033,8 +3361,16 @@ pub const App = struct {
             a.turn += 1;
             d.turn = a.turn;
         };
+        if (a.p.glance) |d| if (d.dirty() or d.job != null) {
+            a.p.glance = null;
+        };
         if (a.applied == null or !std.meta.eql(a.applied.?, a.set)) try a.apply();
-        if (a.file()) |d| try a.wake(d);
+        for (a.views.items) |v| if (v.file()) |d| {
+            const was = a.look(v);
+            defer _ = a.look(was);
+            d.sit(v.slot);
+            try a.wake(d);
+        };
         _ = a.frame.reset(.retain_capacity);
         a.hits.clearRetainingCapacity();
         a.bars.clearRetainingCapacity();
@@ -3044,16 +3380,21 @@ pub const App = struct {
         const cols: i32 = @intCast(a.t.cols);
         const rows: i32 = @intCast(a.t.rows);
         if (a.focus != .name) a.naming = null;
+        a.t.watchKeys(a.focus == .pick and a.mode == .tabs) catch {};
         if (cols < 24 or rows < 6) {
             _ = a.put(0, 0, cols, a.th.dim, "Window too small");
-            a.text = .{ .cw = a.t.cw, .ch = a.t.ch };
             try a.t.beginFrame();
             for (&a.layers.values) |*l| try a.flush(l);
             try a.g.flush(a);
-            try a.flushGrid();
+            for (a.views.items) |v| {
+                const was = a.look(v);
+                defer _ = a.look(was);
+                v.text = .{ .cw = a.t.cw, .ch = a.t.ch };
+                try a.flushGrid();
+                v.map = null;
+                try a.drawMap();
+            }
             try notebook.flush(a);
-            a.map = null;
-            try a.drawMap();
             return a.t.endFrame(null);
         }
         const side: i32 = if (a.set.side_open and cols >= 50) @min(a.set.side_width, cols - 30) else 0;
@@ -3061,35 +3402,75 @@ pub const App = struct {
         const top: i32 = @intFromBool(a.set.tabs);
         const main: Box = .{ .x = if (a.set.side_right) 0 else side, .y = 0, .w = cols - side, .h = rows - bottom };
         if (side > 0) a.drawSide(.{ .x = if (a.set.side_right) cols - side else 0, .y = 0, .w = side, .h = rows - bottom });
-        if (a.set.tabs) a.drawTabs(.{ .x = main.x, .y = 0, .w = main.w, .h = 1 });
-        a.map = null;
-        const body: Box = .{ .x = main.x, .y = top, .w = main.w, .h = rows - bottom - top };
-        a.code = body;
-        a.text = .{ .cw = a.t.cw, .ch = a.t.ch };
-        var picture: ?*const Doc = null;
-        if (rows >= 5) {
+        const lower = runner.height(a, main.h);
+        panes.arrange(a.top, .{ .x = main.x, .y = main.y, .w = main.w, .h = main.h - lower });
+        defer if (lower == 0) a.run.rows.clearRetainingCapacity();
+        const here = a.p;
+        for (a.views.items) |v| if (v != here) {
+            // Only the view in use has the keyboard.
+            const kept = a.focus;
+            a.focus = .tree;
+            _ = a.look(v);
+            defer {
+                _ = a.look(here);
+                a.focus = kept;
+            }
+            try a.drawView(top);
+            a.cursor = null;
+        };
+        const field_at = a.cursor;
+        a.changes.blame_at = null;
+        try a.drawView(top);
+        if (a.cursor == null) a.cursor = field_at;
+        panes.drawEdges(a, a.top);
+        if (lower > 0) runner.draw(a, .{ .x = main.x, .y = main.y + main.h - lower, .w = main.w, .h = lower });
+        try a.drawRest(main, cols, rows);
+    }
+
+    /// The tabs and the file of view `p`.
+    fn drawView(a: *App, top: i32) !void {
+        a.drawing = a.p;
+        defer a.drawing = null;
+        const all = a.p.box;
+        if (a.set.tabs) a.drawTabs(.{ .x = all.x, .y = all.y, .w = all.w, .h = 1 });
+        a.p.map = null;
+        var body: Box = .{ .x = all.x, .y = all.y + top, .w = all.w, .h = all.h - top };
+        a.p.code = body;
+        a.p.text = .{ .cw = a.t.cw, .ch = a.t.ch };
+        a.p.picture_now = null;
+        if (body.h >= 2 and body.w >= 8) {
             if (a.file()) |d| {
+                if (a.p.find_open and search.possible(a) and body.h > 8) {
+                    const h = search.height(a);
+                    search.draw(a, .{ .x = body.x, .y = body.y, .w = body.w, .h = h });
+                    body.y += h;
+                    body.h -= h;
+                    a.p.code = body;
+                }
                 if (d.image) |size| {
                     a.hit(body, .code);
-                    if (a.t.files) picture = d;
+                    if (a.t.files) a.p.picture_now = d;
                     a.placePicture(body, size);
                 } else if (d.view == .preview) {
                     pages.draw(a, d, body);
                 } else {
-                    a.floor = a.px(body).bottom();
+                    a.p.floor = a.px(body).bottom();
                     a.openGrid(body);
                     switch (d.view) {
-                        .text => a.drawCode(d, a.code),
-                        .changes => changes.drawView(a, d, a.code),
-                        .table => table.draw(a, d, a.code),
-                        .notebook => notebook.draw(a, d, a.code),
+                        .text => a.drawCode(d, a.p.code),
+                        .changes => changes.drawView(a, d, a.p.code),
+                        .table => table.draw(a, d, a.p.code),
+                        .notebook => notebook.draw(a, d, a.p.code),
                         .preview => {},
                     }
                     a.closeGrid();
                 }
-                if (a.find_open and d.image == null and d.view != .changes and d.view != .preview) a.drawFind(body);
             } else a.drawWelcome(body);
         }
+    }
+
+    /// Everything over and around the views, and then the frame goes out.
+    fn drawRest(a: *App, main: Box, cols: i32, rows: i32) !void {
         if (a.set.status) a.drawStatus(.{ .x = 0, .y = rows - 1, .w = cols, .h = 1 }) else if (a.msg_len > 0) {
             // Messages still have to be seen.
             const s = a.msg[0..a.msg_len];
@@ -3102,26 +3483,39 @@ pub const App = struct {
             _ = a.put(at.x + 1, at.y, mw, if (a.msg_bad) a.th.warn else a.th.fg, s);
         }
         intel.draw(a);
-        if (a.focus == .pick) a.drawPicker(cols, rows);
+        changes.drawCard(a);
+        if (a.focus == .pick) picker.draw(a, cols, rows);
         if (a.focus == .prompt) a.drawPrompt(cols, rows);
         if (a.focus == .settings) {
             if (a.g.ready(a)) window.draw(a) else panel.draw(a, cols, rows);
         }
 
         menu.draw(a);
+        panes.drawCarry(a);
         try a.t.beginFrame();
+        for (a.dead.items) |id| try a.t.removeImage(id);
+        a.dead.clearRetainingCapacity();
         for (&a.layers.values) |*l| try a.flush(l);
-        try a.flushGrid();
+        const here = a.p;
+        for (a.views.items) |v| {
+            _ = a.look(v);
+            defer _ = a.look(here);
+            try a.flushGrid();
+        }
         try notebook.flush(a);
         try a.g.flush(a);
         try a.pics.trim(a.t);
-        try a.drawMap();
-        if (picture != a.picture or (picture != null and a.force)) {
-            if (picture) |d| {
-                const b = a.picture_box;
-                try a.t.png(picture_image, -30, b.x, b.y, b.w, b.h, d.path.?);
-            } else try a.t.removeImage(picture_image);
-            a.picture = picture;
+        for (a.views.items) |v| {
+            _ = a.look(v);
+            defer _ = a.look(here);
+            try a.drawMap();
+            const now = v.picture_now;
+            if (now == v.picture and (now == null or !a.force)) continue;
+            if (now) |d| {
+                const b = v.picture_box;
+                try a.t.png(picture_image + v.slot, -30, b.x, b.y, b.w, b.h, d.path.?);
+            } else try a.t.removeImage(picture_image + v.slot);
+            v.picture = now;
         }
         a.force = false;
         try a.t.endFrame(a.cursor);
@@ -3137,8 +3531,8 @@ pub const App = struct {
         const cw: i32 = @intFromFloat(@max(@round(w * k / a.t.cw), 1));
         const ch: i32 = @intFromFloat(@max(@round(h * k / a.t.ch), 1));
         const box: Box = .{ .x = b.x + @divFloor(b.w - cw, 2), .y = b.y + @divFloor(b.h - ch - 1, 2), .w = cw, .h = ch };
-        if (!std.meta.eql(box, a.picture_box)) {
-            a.picture_box = box;
+        if (!std.meta.eql(box, a.p.picture_box)) {
+            a.p.picture_box = box;
             a.force = true;
         }
         const s = if (a.t.files) a.print("{d} × {d}", .{ size[0], size[1] }) else a.print("PNG image, {d} × {d}. This terminal cannot show it.", .{ size[0], size[1] });
@@ -3288,23 +3682,23 @@ pub const App = struct {
         const k = a.u();
         // Measure first, so the active tab can be scrolled into view.
         const Tab = struct { x: i32, w: i32 };
-        const tabs = a.frame.allocator().alloc(Tab, a.docs.items.len) catch return;
+        const tabs = a.frame.allocator().alloc(Tab, a.p.tabs.items.len) catch return;
         const extra: i32 = if (a.showIcons()) 3 else 0;
         var x: i32 = 0;
-        for (a.docs.items, tabs) |d, *t| {
+        for (a.p.tabs.items, tabs) |d, *t| {
             t.* = .{ .x = x, .w = @min(term.width(d.name()), 30) + 5 + extra };
             x += t.w;
         }
         if (tabs.len > 0) {
-            const t = tabs[a.active];
-            if (t.x + t.w - a.tab_left > b.w - 1) a.tab_left = t.x + t.w - b.w + 1;
-            if (t.x < a.tab_left) a.tab_left = t.x;
-            a.tab_left = @max(@min(a.tab_left, x - b.w + 1), 0);
+            const t = tabs[a.p.front];
+            if (t.x + t.w - a.p.tab_left > b.w - 1) a.p.tab_left = t.x + t.w - b.w + 1;
+            if (t.x < a.p.tab_left) a.p.tab_left = t.x;
+            a.p.tab_left = @max(@min(a.p.tab_left, x - b.w + 1), 0);
         }
-        for (a.docs.items, tabs, 0..) |d, t, i| {
-            const at: Box = .{ .x = b.x + 1 + t.x - a.tab_left, .y = b.y, .w = t.w, .h = 1 };
+        for (a.p.tabs.items, tabs, 0..) |d, t, i| {
+            const at: Box = .{ .x = b.x + 1 + t.x - a.p.tab_left, .y = b.y, .w = t.w, .h = 1 };
             if (at.x < b.x or at.x + at.w > b.x + b.w) continue; // partly out of view
-            const on = i == a.active;
+            const on = i == a.p.front;
             const hover = a.hovered(.{ .tab = i }) or a.hovered(.{ .tab_close = i });
             const r = a.px(at);
             if (on or hover) a.shape(.tabs, .{ .x = r.x, .y = r.y + 1, .w = r.w - k, .h = r.h - 1 }, @splat(4 * k), if (on) a.th.active else a.th.hover);
@@ -3313,7 +3707,7 @@ pub const App = struct {
                 a.icon(.tabs, tx, b.y, d.name(), null, false);
                 tx += 3;
             }
-            tx += a.t.put(tx, b.y, 30, .{ .fg = if (d.conflict or d.damaged()) a.th.warn else if (d.path != null and intel.worst(a, d.path.?) > 0) intel.levelColor(a, intel.worst(a, d.path.?)) else if (d.path != null and changes.nameColor(a, d.path.?, false) != null) changes.nameColor(a, d.path.?, false).? else if (on) a.th.fg else a.th.dim }, d.name());
+            tx += a.t.put(tx, b.y, 30, .{ .italic = d == a.p.glance, .fg = if (d.conflict or d.damaged()) a.th.warn else if (d.path != null and intel.worst(a, d.path.?) > 0) intel.levelColor(a, intel.worst(a, d.path.?)) else if (d.path != null and changes.nameColor(a, d.path.?, false) != null) changes.nameColor(a, d.path.?, false).? else if (on) a.th.fg else a.th.dim }, d.name());
             const close_hover = a.hovered(.{ .tab_close = i });
             if (d.dirty() and !close_hover) a.sym(.tabs, tx + 1, b.y, .dot, a.th.warn, "●") else if (on or hover) a.sym(.tabs, tx + 1, b.y, .close, if (close_hover) a.th.fg else a.th.faint, "×");
             a.hit(at, .{ .tab = i });
@@ -3323,7 +3717,9 @@ pub const App = struct {
 
     pub fn keyName(a: *App, c: Cmd) []const u8 {
         const k = a.keysOf(c);
-        return if (k.len > 0) bindName(a.frame.allocator(), k[0]) else "";
+        if (k.len > 0) return bindName(a.frame.allocator(), k[0]);
+        for (chords) |x| if (x.cmd == c) return a.print("Ctrl+K {s}", .{bindName(a.frame.allocator(), .{ .code = x.code, .mods = .{ .ctrl = x.held orelse false } })});
+        return "";
     }
 
     pub fn codeStyle(a: *const App, kind: syntax.Kind) Style {
@@ -3353,7 +3749,27 @@ pub const App = struct {
         };
     }
 
-    const Line = struct { start: usize, end: usize, text: []const u8, from: usize, base: usize, hints: []const doc_mod.Hint };
+    /// One piece of a line, read for drawing. `y` counts rows from the top.
+    pub const Line = struct {
+        p: folding.Piece,
+        y: i32,
+        start: usize,
+        end: usize,
+        text: []const u8,
+        from: usize,
+        base: usize,
+        hints: []const doc_mod.Hint,
+        /// The column of the line at the left edge of the view.
+        left: isize,
+
+        fn huge(l: Line) bool {
+            return l.end - l.start > doc_mod.huge_line;
+        }
+        /// Where a column of the line is in the view.
+        fn see(l: Line, col: usize) isize {
+            return @as(isize, @intCast(col)) - l.left;
+        }
+    };
 
     /// Column of an offset within a line that has been read for drawing.
     fn colIn(d: *const Doc, l: Line, pos: usize) usize {
@@ -3366,10 +3782,12 @@ pub const App = struct {
     }
     fn textCol(d: *const Doc, l: Line, pos: usize) usize {
         if (pos <= l.from) return l.base;
-        var col = l.base;
-        var i: usize = 0;
+        const huge = l.huge();
+        // What comes before the piece is known.
+        const known = !huge and pos >= l.p.from and l.p.col > 0;
+        var col = if (known) l.p.col else l.base;
+        var i: usize = if (known) @min(l.p.from - l.from, l.text.len) else 0;
         const stop = @min(pos - l.from, l.text.len);
-        const huge = l.end - l.start > doc_mod.huge_line;
         while (i < stop) {
             const c = term.decodeChar(l.text[i..]);
             col += if (huge) c.len else d.advance(c.cp, col);
@@ -3378,15 +3796,32 @@ pub const App = struct {
         return col;
     }
 
+    /// Whether long lines of a file go on below.
+    pub fn wraps(a: *const App, d: *const Doc) bool {
+        if (d.owner != null or d.binary) return false;
+        return d.wrapped orelse switch (a.set.wrap) {
+            .never => false,
+            .always => true,
+            .markdown => d.lang.style == .markdown,
+        };
+    }
+
     pub fn drawCode(a: *App, d: *Doc, b: Box) void {
         const alloc = a.frame.allocator();
         const count = d.buf.lineCount();
         const digits: i32 = @intCast(@max(std.fmt.count("{d}", .{count}), 3));
-        a.gutter = if (a.set.numbers == .off) 2 else digits + 4;
+        const cell_of_note = d.owner != null;
+        a.p.gutter = if (cell_of_note) 2 else if (a.set.numbers == .off) 4 else digits + 4;
         const map_w: i32 = if (a.set.minimap and a.t.graphics and b.w >= 80) 13 else 0;
         const bar_w: i32 = @intFromBool(a.set.scrollbar);
-        const w = b.w - a.gutter - map_w - bar_w;
-        if (d.reveal != .no) d.saw(d.colOf(d.main().head) + d.hintsBefore(d.main().head));
+        const w = b.w - a.p.gutter - map_w - bar_w;
+        d.wrap = if (w >= 8 and a.wraps(d)) @intCast(w - 1) else 0;
+        if (d.wrap > 0) d.left = 0;
+        folding.fixTop(d);
+        if (d.reveal != .no) {
+            folding.uncover(d, d.main().head);
+            d.saw(d.colOf(d.main().head) + d.hintsBefore(d.main().head));
+        }
         const beyond = d.maxLeft(@intCast(@max(w, 1)));
         // Without images the bar at the bottom needs a row of its own.
         const h = b.h - @intFromBool(beyond > 0 and a.set.scrollbar and !a.t.graphics);
@@ -3396,68 +3831,96 @@ pub const App = struct {
         const width: usize = @intCast(w);
 
         // Bring the cursor into view.
-        d.top = @min(d.top, count - 1);
         if (d.reveal != .no) {
-            const line = d.buf.lineOf(d.main().head);
+            const head = d.main().head;
             const margin: usize = @min(@as(usize, @intCast(a.set.margin)), (rows - 1) / 2);
-            const far = line + rows < d.top or line > d.top + 2 * rows;
-            const away = line < d.top or line >= d.top + rows;
-            if ((d.reveal == .center and away) or far) {
-                d.top = line -| rows / 2;
-            } else {
-                if (line < d.top + margin) d.top = line -| margin;
-                if (line + margin >= d.top + rows) d.top = @min(line + margin + 1 - rows, count - 1);
+            if (folding.plain(d)) {
+                const line = d.buf.lineOf(head);
+                const far = line + rows < d.top or line > d.top + 2 * rows;
+                const away = line < d.top or line >= d.top + rows;
+                if ((d.reveal == .center and away) or far) {
+                    d.top = line -| rows / 2;
+                } else {
+                    if (line < d.top + margin) d.top = line -| margin;
+                    if (line + margin >= d.top + rows) d.top = @min(line + margin + 1 - rows, count - 1);
+                }
+            } else folding.reveal(d, head, rows, margin, d.reveal == .center);
+            if (d.wrap == 0) {
+                const col = folding.colOn(d, folding.find(d, head), head);
+                if (col < d.left) d.left = col -| 8;
+                if (col + 2 > d.left + width) d.left = col + 10 - width;
             }
-            const col = d.colOf(d.main().head) + d.hintsBefore(d.main().head);
-            if (col < d.left) d.left = col -| 8;
-            if (col + 2 > d.left + width) d.left = col + 10 - width;
             d.reveal = .no;
         }
         d.left = @min(d.left, beyond);
 
-        const x0 = b.x + a.gutter;
-        const shown = @min(rows, count - d.top);
-        const lines = alloc.alloc(Line, shown) catch return;
+        const x0 = b.x + a.p.gutter;
         const current = d.buf.lineOf(d.main().head);
-        var state = d.stateAt(d.top);
+        const home = folding.headOf(d, current);
+        var state: syntax.State = .{};
         const kinds = alloc.alloc(syntax.Kind, doc_mod.lex_limit) catch return;
         var guide_cols: usize = 0;
-        for (lines, 0..) |*l, i| {
-            const y = b.y + @as(i32, @intCast(i));
-            const n = d.top + i;
-            if (a.set.numbers != .off) {
-                const num = a.print("{d}", .{if (a.set.numbers == .relative and n != current) @max(n, current) - @min(n, current) else n + 1});
-                _ = a.put(b.x + 1 + digits - @as(i32, @intCast(num.len)), y, digits, if (n == current) a.th.fg else a.th.number, num);
+        var list: std.ArrayList(Line) = .empty;
+        var walk: folding.Walk = .init(d, d.top);
+        var read: ?usize = null;
+        var l: Line = undefined;
+        var colored = false;
+        while (walk.next()) |piece| {
+            if (piece.y < d.skip) continue;
+            if (piece.y >= d.skip + rows) break;
+            const n = piece.line;
+            const huge = piece.end - piece.start > doc_mod.huge_line;
+            if (read != n) {
+                if (read == null or read.? + 1 != n) state = d.stateAt(n);
+                read = n;
+                l.start = piece.start;
+                l.end = piece.end;
+                l.hints = if (huge) &.{} else d.hintsFrom(l.start);
+                for (l.hints, 0..) |q, j| if (q.pos > l.end) {
+                    l.hints = l.hints[0..j];
+                    break;
+                };
+                l.from = if (huge) @min(l.start + d.left, l.end) else l.start;
+                l.base = if (huge) d.left else 0;
+                const size = @min(l.end - l.from, if (huge) width else doc_mod.huge_line);
+                l.text = d.buf.read(l.from, alloc.alloc(u8, size) catch return);
+                colored = l.text.len < doc_mod.lex_limit and !huge;
+                if (colored) state = syntax.line(d.lang, state, l.text, kinds);
             }
-            l.start = d.buf.lineStart(n);
-            l.end = d.lineEnd(n);
-            const huge = l.end - l.start > doc_mod.huge_line;
-            l.hints = if (huge) &.{} else d.hintsFrom(l.start);
-            for (l.hints, 0..) |q, j| if (q.pos > l.end) {
-                l.hints = l.hints[0..j];
-                break;
-            };
-            l.from = if (huge) @min(l.start + d.left, l.end) else l.start;
-            l.base = if (huge) d.left else 0;
-            const size = @min(l.end - l.from, if (huge) width else doc_mod.huge_line);
-            l.text = d.buf.read(l.from, alloc.alloc(u8, size) catch return);
-            const colored = l.text.len < doc_mod.lex_limit and !huge;
-            d.saw(if (colored) colIn(d, l.*, l.end) else l.end - l.start);
-            if (colored) state = syntax.line(d.lang, state, l.text, kinds);
+            l.p = piece;
+            l.y = @intCast(piece.y - d.skip);
+            l.left = piece.left + @as(isize, @intCast(d.left));
+            list.append(alloc, l) catch return;
+            const y = b.y + l.y;
+            if (piece.first and a.set.numbers != .off) {
+                const num = a.print("{d}", .{if (a.set.numbers == .relative and n != home) @max(n, home) - @min(n, home) else n + 1});
+                _ = a.put(b.x + 1 + digits - @as(i32, @intCast(num.len)), y, digits, if (n == home) a.th.fg else a.th.number, num);
+            }
+            if (piece.first and !cell_of_note) {
+                const shut = piece.fold != null;
+                if (shut or (a.over_gutter or n == home) and folding.foldable(d, n)) {
+                    const act: Act = .{ .crease = n };
+                    a.sym(.guides, x0 - 3, y, if (shut) .fold_shut else .fold_open, if (shut) a.th.accent else if (a.hovered(act)) a.th.fg else a.th.dim, if (shut) "▸" else "▾");
+                    a.hit(.{ .x = x0 - 3, .y = y, .w = 3, .h = 1 }, act);
+                }
+            }
+            d.saw(if (colored) @intCast(@max(l.see(colIn(d, l, piece.to)) + @as(isize, @intCast(d.left)), 0)) else l.end - l.start);
 
-            var col = l.base;
+            var p: usize = if (huge) 0 else @min(piece.from - l.from, l.text.len);
+            const stop = @min(piece.to -| l.from, l.text.len);
             // Tabs are measured without the hints in between.
-            var plain = l.base;
-            var p: usize = 0;
+            var plain = if (huge) l.base else piece.col;
+            var col = plain + piece.extra;
             var next_hint: usize = 0;
+            while (next_hint < l.hints.len and l.hints[next_hint].pos < piece.from) next_hint += 1;
             var last: ?*term.Cell = null;
-            while (col < d.left + width) {
-                while (next_hint < l.hints.len and l.hints[next_hint].pos <= l.from + p) : (next_hint += 1) {
-                    a.drawHint(d, l.hints[next_hint], x0, y, col, width);
+            while (l.see(col) < width) {
+                while (next_hint < l.hints.len and l.hints[next_hint].pos <= l.from + p and (l.from + p < piece.to or piece.last or piece.fold != null)) : (next_hint += 1) {
+                    a.drawHint(l.hints[next_hint], x0, y, l.see(col), width);
                     col += l.hints[next_hint].width;
                     last = null;
                 }
-                if (p >= l.text.len or col >= d.left + width) break;
+                if (p >= stop or l.see(col) >= width) break;
                 const c = term.decodeChar(l.text[p..]);
                 const adv = if (huge) c.len else d.advance(c.cp, plain);
                 defer {
@@ -3471,7 +3934,9 @@ pub const App = struct {
                     };
                     continue;
                 }
-                if (col < d.left) continue;
+                const sx = l.see(col);
+                if (sx < 0) continue;
+                const cx = x0 + @as(i32, @intCast(sx));
                 if (c.cp == ' ' or c.cp == '\t') {
                     if (a.set.whitespace == .never) continue;
                     if (a.set.whitespace == .selection) {
@@ -3480,29 +3945,46 @@ pub const App = struct {
                             if (at >= s.lo() and at < s.hi()) break;
                         } else continue;
                     }
-                    if (a.cell(x0 + @as(i32, @intCast(col - d.left)), y)) |q| q.* = .{ .cp = if (c.cp == ' ') '·' else '→', .style = .{ .fg = a.th.bg.mix(a.th.fg, 0.3) } };
+                    if (a.cell(cx, y)) |q| q.* = .{ .cp = if (c.cp == ' ') '·' else '→', .style = .{ .fg = a.th.bg.mix(a.th.fg, 0.3) } };
                     continue;
                 }
                 const odd = c.cp < ' ' or c.cp == 0x7f or c.cp == 0xfffd or (c.cp >= 0x80 and c.cp < 0xa0);
-                const cx = x0 + @as(i32, @intCast(col - d.left));
                 const kind = if (colored) kinds[p] else .text;
                 const style: Style = if (odd) .{ .fg = a.th.faint } else a.codeStyle(kind);
                 last = a.cell(cx, y);
                 if (last) |q| q.* = .{ .cp = if (odd) '·' else c.cp, .style = style };
                 if (term.charWidth(c.cp) == 2 and !odd) {
-                    if (col + 1 < d.left + width) {
+                    if (sx + 1 < width) {
                         if (a.cell(cx + 1, y)) |q| q.* = .{ .cp = 0, .style = style };
                     } else if (last) |q| {
                         q.cp = ' ';
                     }
                 }
             }
-            const told = d.diags.items.len > 0 and !huge and a.drawDiags(d, l.*, x0, y, b.x + 1, digits, width);
-            if (n == current and !told and !a.passive and !huge and l.end > l.start) {
-                const end = colIn(d, l.*, l.end) + hintsAt(l.*, l.end) + 6;
-                if (end >= d.left and end < d.left + width) changes.drawBlame(a, d, n, x0 + @as(i32, @intCast(end - d.left)), y, @intCast(d.left + width - end));
+            if (piece.fold) |f| {
+                // What stands for the hidden text; a click brings it back.
+                const at = l.see(colIn(d, l, piece.to) + hintsAt(l, piece.to));
+                if (at >= 0 and at < width) {
+                    const chip: Box = .{ .x = x0 + @as(i32, @intCast(at)), .y = y, .w = folding.dots, .h = 1 };
+                    const act: Act = .{ .unfold = f.lo };
+                    const over = a.hovered(act);
+                    if (over) a.shape(.guides, a.px(chip), @splat(2 * a.u()), a.th.bg.mix(a.th.fg, 0.2));
+                    const ink = if (over) a.th.fg else a.th.bg.mix(a.th.fg, 0.55);
+                    if (a.t.graphics) {
+                        const r = a.px(chip);
+                        const size = @max(@round(r.h / 11), 2);
+                        for (0..3) |i| a.shape(.guides, .{ .x = @round(r.x + r.w * (0.22 + 0.28 * @as(f32, @floatFromInt(i))) - size / 2), .y = @round(r.y + (r.h - size) / 2), .w = size, .h = size }, @splat(size / 2), ink);
+                    } else _ = a.put(chip.x, chip.y, 2, ink, "⋯");
+                    a.hit(chip, act);
+                }
+            }
+            const told = d.diags.items.len > 0 and !huge and a.drawDiags(d, l, x0, y, b.x + 1, digits, width);
+            if (n == current and piece.last and !told and !a.passive and !huge and l.end > l.start) {
+                const end = l.see(colIn(d, l, l.end) + hintsAt(l, l.end) + 6);
+                if (end >= 0 and end < width) changes.drawBlame(a, d, n, x0 + @as(i32, @intCast(end)), y, @intCast(@as(isize, @intCast(width)) - end));
             }
             // Indent guides; blank lines continue the ones above.
+            if (!piece.first and piece.x() > guide_cols) continue;
             var lead: usize = 0;
             var blank = true;
             for (l.text) |c| {
@@ -3522,7 +4004,7 @@ pub const App = struct {
                     const prev = a.layer(.guides).shapes.items;
                     // Join with the line above.
                     for (prev) |*s| {
-                        if (s.rect.x == r.x and s.rect.bottom() == r.y) {
+                        if (s.rect.x == r.x and s.rect.w == 1 and s.rect.bottom() == r.y) {
                             s.rect.h += r.h;
                             break;
                         }
@@ -3536,22 +4018,22 @@ pub const App = struct {
             const r = a.px(.{ .x = x0 + a.set.ruler - @as(i32, @intCast(d.left)), .y = b.y, .w = 1, .h = h });
             if (a.t.graphics) a.shape(.guides, .{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, @splat(0), a.th.bg.mix(a.th.fg, 0.16)) else a.shape(.guides, r, @splat(0), a.th.bg.mix(a.th.fg, 0.07));
         }
-        changes.drawMarks(a, d, x0, b.y, shown);
-        if (!a.passive) a.highlight(d, lines, x0, b.y, width, current);
-        a.drawBar(d, .{ .x = b.x + b.w - map_w - bar_w, .y = b.y, .w = map_w + bar_w, .h = b.h }, map_w, count, rows);
+        changes.drawMarks(a, d, list.items, b.x, b.y);
+        if (!a.passive) a.highlight(d, list.items, x0, b.y, width, home);
+        a.drawBar(d, .{ .x = b.x + b.w - map_w - bar_w, .y = b.y, .w = map_w + bar_w, .h = b.h }, map_w, rows);
         const past = d.maxLeft(width);
         a.addBar(.{ .of = .code_x }, a.lane(.{ .x = x0, .y = b.y + b.h - 1, .w = w, .h = 1 }), true, d.left, past, @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(width + past)));
     }
 
-    fn drawHint(a: *App, d: *const Doc, h: doc_mod.Hint, x0: i32, y: i32, at: usize, width: usize) void {
-        const color = a.th.bg.mix(a.th.fg, 0.4);
+    fn drawHint(a: *App, h: doc_mod.Hint, x0: i32, y: i32, at: isize, width: usize) void {
+        const color = a.th.roles.get(.hint);
         var col = at;
         var i: usize = 0;
         while (i < h.text.len) {
             const c = term.decodeChar(h.text[i..]);
-            const w: usize = @intCast(term.charWidth(c.cp));
-            if (w > 0 and col >= d.left and col + w <= d.left + width) {
-                const x = x0 + @as(i32, @intCast(col - d.left));
+            const w: isize = term.charWidth(c.cp);
+            if (w > 0 and col >= 0 and col + w <= width) {
+                const x = x0 + @as(i32, @intCast(col));
                 if (a.cell(x, y)) |q| q.* = .{ .cp = c.cp, .style = .{ .fg = color } };
                 if (w == 2) if (a.cell(x + 1, y)) |q| {
                     q.* = .{ .cp = 0, .style = .{ .fg = color } };
@@ -3568,29 +4050,33 @@ pub const App = struct {
         for (d.diags.items) |x| {
             if (x.lo > l.end) break;
             if (x.hi < l.start or (x.hi == l.start and x.lo < x.hi)) continue;
-            const c0 = @max(textCol(d, l, x.lo), 0) + hintsUpTo(l, x.lo);
-            const c1 = @max(colIn(d, l, @min(x.hi, l.end)), c0 + 1);
-            for (@max(c0, d.left)..@max(@min(c1, d.left + width), @max(c0, d.left))) |c| if (a.cell(x0 + @as(i32, @intCast(c - d.left)), y)) |q| {
+            // The message belongs to the line it starts on.
+            if (x.lo >= l.start and x.level < 4 and (bad == null or x.level < bad.?.level)) bad = x;
+            if (x.hi < l.p.from or x.lo > l.p.to) continue;
+            const from = @max(x.lo, l.p.from);
+            const c0 = l.see(textCol(d, l, from) + hintsUpTo(l, from));
+            const c1 = @max(l.see(colIn(d, l, @min(x.hi, l.p.to))), c0 + 1);
+            var c = @max(c0, 0);
+            while (c < @min(c1, @as(isize, @intCast(width)))) : (c += 1) if (a.cell(x0 + @as(i32, @intCast(c)), y)) |q| {
                 // Unused code is only dimmed.
                 if (x.level == 4) q.style.fg = a.th.bg.mix(q.style.fg, 0.55) else if (q.cp != 0) {
                     if (q.cp == ' ') q.style.fg = a.th.fg;
                     q.style.curl = intel.levelColor(a, x.level);
                 }
             };
-            // The message belongs to the line it starts on.
-            if (x.lo >= l.start and x.level < 4 and (bad == null or x.level < bad.?.level)) bad = x;
         }
         const x = bad orelse return false;
         const color = intel.levelColor(a, x.level);
-        if (a.set.numbers != .off and x.level < 3) for (0..@intCast(digits)) |i| if (a.cell(number_x + @as(i32, @intCast(i)), y)) |q| {
+        if (l.p.first and a.set.numbers != .off and x.level < 3) for (0..@intCast(digits)) |i| if (a.cell(number_x + @as(i32, @intCast(i)), y)) |q| {
             q.style.fg = color;
         };
         if (a.set.inline_errors == .off or (a.set.inline_errors == .errors and x.level > 1)) return false;
-        const end = colIn(d, l, l.end) + hintsAt(l, l.end) + 4;
-        if (end < d.left or end + 8 > d.left + width) return true;
+        if (!l.p.last) return true;
+        const end = l.see(colIn(d, l, l.end) + hintsAt(l, l.end) + 4);
+        if (end < 0 or end + 8 > width) return true;
         const first = x.text[0 .. std.mem.findScalar(u8, x.text, '\n') orelse x.text.len];
-        const room: i32 = @intCast(d.left + width - end);
-        _ = a.put(x0 + @as(i32, @intCast(end - d.left)), y, room, a.th.bg.mix(color, 0.72), a.print("{s}  {s}", .{ if (x.level == 1) "●" else if (x.level == 2) "▲" else "■", first }));
+        const room: i32 = @intCast(@as(isize, @intCast(width)) - end);
+        _ = a.put(x0 + @as(i32, @intCast(end)), y, room, a.th.bg.mix(color, 0.72), a.print("{s}  {s}", .{ if (x.level == 1) "●" else if (x.level == 2) "▲" else "■", first }));
         return true;
     }
     /// Columns of the hints up to and at `pos`.
@@ -3611,53 +4097,87 @@ pub const App = struct {
     }
 
     /// Everything that is painted behind the code.
-    fn highlight(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width: usize, current: usize) void {
+    /// Mark the matches of what is looked for.
+    fn markFound(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width: usize) !void {
+        const k = 2 * a.u();
+        const fi = &a.finder;
+        const here = d.main();
+        if (fi.fresh(d) and !fi.scanning()) {
+            var i = fi.from(lines[0].p.from);
+            while (i < fi.count()) : (i += 1) {
+                const m = fi.nth(i);
+                if (m.at > lines[lines.len - 1].p.to) break;
+                if (m.at == here.lo() and m.at + m.size == here.hi()) continue;
+                for (lines) |l| if (a.span(d, l, m.at, m.at + m.size, x0, y0, width)) |r| a.shape(.under, r, @splat(k), a.th.match);
+            }
+            return;
+        }
+        // Not known yet, or a cell of a notebook.
+        for (lines) |l| {
+            var p: usize = 0;
+            while (try fi.q.find(l.text, p, true)) |m| {
+                p = m.end;
+                if (l.from + m.at == here.lo() and l.from + m.end == here.hi()) continue;
+                if (a.span(d, l, l.from + m.at, l.from + m.end, x0, y0, width)) |r| a.shape(.under, r, @splat(k), a.th.match);
+            }
+        }
+    }
+
+    fn highlight(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width: usize, home: usize) void {
         const k = a.u();
         const one = d.sels.items.len == 1 and d.main().empty();
-        if (one and a.set.current_line and !std.meta.eql(a.th.line, a.th.bg) and current >= d.top and current < d.top + lines.len) {
-            const r = a.px(.{ .x = a.code.x, .y = y0 + @as(i32, @intCast(current - d.top)), .w = a.gutter + @as(i32, @intCast(width)), .h = 1 });
-            a.shape(.under, .{ .x = r.x + k, .y = r.y, .w = r.w - k, .h = r.h }, @splat(3 * k), a.th.line);
-        }
         if (lines.len == 0) return;
-        const lo = lines[0].from;
-        const hi = lines[lines.len - 1].end;
-
-        if (a.find_open and a.find_in.buf.items.len > 0) for (lines, 0..) |l, i| {
-            var p: usize = 0;
-            while (@import("text.zig").find(l.text[p..], a.find_in.buf.items, a.finder.nocase)) |m| {
-                const s = l.from + p + m;
-                const e = s + a.find_in.buf.items.len;
-                p += m + a.find_in.buf.items.len;
-                if (a.span(d, l, s, e, x0, y0 + @as(i32, @intCast(i)), width)) |r| a.shape(.under, r, @splat(2 * k), a.th.match);
+        if (one and a.set.current_line and !std.meta.eql(a.th.line, a.th.bg)) {
+            var y: ?[2]i32 = null;
+            for (lines) |l| if (l.p.head == home) {
+                // Taken out first: writing `y` would change what is read.
+                const from = if (y) |v| v[0] else l.y;
+                y = .{ from, l.y };
+            };
+            if (y) |v| {
+                const r = a.px(.{ .x = a.p.code.x, .y = y0 + v[0], .w = a.p.gutter + @as(i32, @intCast(width)), .h = v[1] - v[0] + 1 });
+                a.shape(.under, .{ .x = r.x + k, .y = r.y, .w = r.w - k, .h = r.h }, @splat(3 * k), a.th.line);
             }
+        }
+        // What the card is about.
+        if (a.intel.card) |c| if (c.doc == d.uid and c.view == a.p.slot and c.hi > c.lo) for (lines) |l| {
+            if (a.span(d, l, c.lo, c.hi, x0, y0, width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.2));
         };
+        const lo = lines[0].p.from;
+        const hi = lines[lines.len - 1].p.to;
+
+        if (a.p.find_open and a.finder.q.usable()) a.markFound(d, lines, x0, y0, width) catch {};
         // Where else the selected text appears.
         const m0 = d.main();
         const size = m0.hi() - m0.lo();
-        if (a.set.occurrences and !a.find_open and d.sels.items.len == 1 and size >= 2 and size <= 100) {
+        if (a.set.occurrences and !a.p.find_open and d.sels.items.len == 1 and size >= 2 and size <= 100) {
             var tmp: [100]u8 = undefined;
             const want = d.buf.read(m0.lo(), tmp[0..size]);
-            if (std.mem.findNone(u8, want, " \t") != null and std.mem.findScalar(u8, want, '\n') == null) for (lines, 0..) |l, i| {
+            if (std.mem.findNone(u8, want, " \t") != null and std.mem.findScalar(u8, want, '\n') == null) for (lines) |l| {
                 var p: usize = 0;
                 while (std.mem.findPos(u8, l.text, p, want)) |m| {
                     p = m + size;
                     if (l.from + m == m0.lo()) continue;
-                    if (a.span(d, l, l.from + m, l.from + m + size, x0, y0 + @as(i32, @intCast(i)), width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.16));
+                    if (a.span(d, l, l.from + m, l.from + m + size, x0, y0, width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.16));
                 }
             };
         }
-        if (one and a.set.brackets and a.focus == .code) if (d.brackets()) |pair| for (pair) |p| for (lines, 0..) |l, i| if (p >= l.from and p < l.end) {
-            if (a.span(d, l, p, p + 1, x0, y0 + @as(i32, @intCast(i)), width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.32));
+        if (one and !a.p.find_open) for (intel.sameOf(a, d)) |x| {
+            if (x[1] < lo or x[0] > hi) continue;
+            for (lines) |l| if (a.span(d, l, x[0], x[1], x0, y0, width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.13));
+        };
+        if (one and a.set.brackets and a.focus == .code) if (d.brackets()) |pair| for (pair) |p| for (lines) |l| if (p >= l.p.from and p < l.p.to) {
+            if (a.span(d, l, p, p + 1, x0, y0, width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.32));
         };
         for (d.sels.items, 0..) |s, si| {
             if (!s.empty() and s.hi() >= lo and s.lo() <= hi) a.selection(d, s, lines, x0, y0, width);
             // Only where typing goes is there a cursor.
             if (a.focus != .code or s.head < lo or s.head > hi) continue;
-            for (lines, 0..) |l, i| {
-                if (s.head < l.from or s.head > l.end) continue;
-                const col = colIn(d, l, s.head);
-                if (col < d.left or col >= d.left + width) break;
-                const c = [2]i32{ x0 + @as(i32, @intCast(col - d.left)), y0 + @as(i32, @intCast(i)) };
+            for (lines) |l| {
+                if (!l.p.has(s.head)) continue;
+                const col = l.see(colIn(d, l, s.head));
+                if (col < 0 or col >= width) break;
+                const c = [2]i32{ x0 + @as(i32, @intCast(col)), y0 + l.y };
                 if (si == d.primary) {
                     a.cursor = c;
                 } else {
@@ -3669,102 +4189,124 @@ pub const App = struct {
         }
     }
 
-    /// Pixels covered by [s, e) on a line, if any are in view.
-    fn span(a: *App, d: *const Doc, l: Line, s: usize, e: usize, x0: i32, y: i32, width: usize) ?Rect {
-        const c0 = @max(textCol(d, l, s) + hintsUpTo(l, s), d.left);
-        const c1 = @min(colIn(d, l, e), d.left + width);
+    /// Pixels covered by [s, e) on a piece of a line, if any are in view.
+    fn span(a: *App, d: *const Doc, l: Line, s: usize, e: usize, x0: i32, y0: i32, width: usize) ?Rect {
+        const from = @max(s, l.p.from);
+        const to = @min(e, l.p.to);
+        if (to < from or s >= e) return null;
+        const c0 = @max(l.see(textCol(d, l, from) + hintsUpTo(l, from)), 0);
+        var c1 = l.see(colIn(d, l, to));
+        // The mark for hidden text goes with what it stands for.
+        if (l.p.fold) |f| if (e >= f.hi and s <= f.lo) {
+            c1 = l.see(colIn(d, l, to) + hintsAt(l, to)) + folding.dots;
+        };
+        c1 = @min(c1, @as(isize, @intCast(width)));
         if (c1 <= c0) return null;
-        return a.px(.{ .x = x0 + @as(i32, @intCast(c0 - d.left)), .y = y, .w = @intCast(c1 - c0), .h = 1 });
+        return a.px(.{ .x = x0 + @as(i32, @intCast(c0)), .y = y0 + l.y, .w = @intCast(c1 - c0), .h = 1 });
     }
 
     fn selection(a: *App, d: *const Doc, s: Sel, lines: []const Line, x0: i32, y0: i32, width: usize) void {
-        const rects = a.frame.allocator().alloc(?Rect, lines.len + 2) catch return;
+        const rects = a.frame.allocator().alloc(?Rect, lines.len) catch return;
         @memset(rects, null);
-        for (lines, 0..) |l, i| {
-            if (s.hi() < l.from or s.lo() > l.end) continue;
-            const y = y0 + @as(i32, @intCast(i));
-            var r = a.span(d, l, @max(s.lo(), l.from), @min(s.hi(), l.end), x0, y, width);
+        for (lines, rects) |l, *out| {
+            if (s.hi() < l.p.from or s.lo() > l.p.to) continue;
+            var r = a.span(d, l, s.lo(), s.hi(), x0, y0, width);
             // Show that the line break is part of it.
-            if (s.hi() > l.end) {
-                const col = @max(colIn(d, l, l.end), d.left);
-                if (col < d.left + width) {
-                    const tail = a.px(.{ .x = x0 + @as(i32, @intCast(col - d.left)), .y = y, .w = 1, .h = 1 });
+            if (l.p.last and s.hi() > l.end) {
+                const col = @max(l.see(colIn(d, l, l.end)), 0);
+                if (col < width) {
+                    const tail = a.px(.{ .x = x0 + @as(i32, @intCast(col)), .y = y0 + l.y, .w = 1, .h = 1 });
                     if (r) |*q| q.w = tail.x + tail.w * 0.6 - q.x else r = .{ .x = tail.x, .y = tail.y, .w = tail.w * 0.6, .h = tail.h };
                 }
             }
-            rects[i + 1] = r;
+            out.* = r;
         }
         const q = 3 * a.u();
-        for (rects[1 .. rects.len - 1], 1..) |m, i| {
+        for (rects, 0..) |m, i| {
             const r = m orelse continue;
             // Round only the corners that no neighbour covers.
-            const up = rects[i - 1];
-            const down = rects[i + 1];
             a.shape(.under, r, .{
-                if (covers(up, r.x + 1)) 0 else q,
-                if (covers(up, r.right() - 1)) 0 else q,
-                if (covers(down, r.right() - 1)) 0 else q,
-                if (covers(down, r.x + 1)) 0 else q,
+                if (near(rects, lines, i, -1, r.x + 1)) 0 else q,
+                if (near(rects, lines, i, -1, r.right() - 1)) 0 else q,
+                if (near(rects, lines, i, 1, r.right() - 1)) 0 else q,
+                if (near(rects, lines, i, 1, r.x + 1)) 0 else q,
             }, a.th.selection);
         }
     }
-    fn covers(r: ?Rect, x: f32) bool {
-        return if (r) |q| x >= q.x and x <= q.right() else false;
+    /// Something is selected at `x` one row above or below piece `i`.
+    fn near(rects: []const ?Rect, lines: []const Line, i: usize, by: i32, x: f32) bool {
+        const y = lines[i].y + by;
+        var j = i;
+        while (true) {
+            if (lines[j].y == y) if (rects[j]) |r| if (x >= r.x and x <= r.right()) return true;
+            if (by < 0) {
+                if (j == 0 or lines[j].y < y) return false;
+                j -= 1;
+            } else {
+                j += 1;
+                if (j >= lines.len or lines[j].y > y) return false;
+            }
+        }
     }
 
-    fn drawBar(a: *App, d: *Doc, b: Box, map_w: i32, count: usize, lines: usize) void {
+    fn drawBar(a: *App, d: *Doc, b: Box, map_w: i32, lines: usize) void {
         const k = a.u();
         const r = a.px(b);
         const rows: f32 = @floatFromInt(b.h);
-        const total: f32 = @floatFromInt(count);
+        const total: f32 = @floatFromInt(folding.count(d));
         const max: f32 = @floatFromInt(@max(a.maxTop(d), 1));
-        const at = @min(@as(f32, @floatFromInt(d.top)) / max, 1);
+        const top: f32 = @floatFromInt(folding.before(d, d.top));
+        const at = @min(top / max, 1);
         if (map_w > 0) {
-            const m: Rect = .{ .x = r.x + a.text.cw * 0.5, .y = r.y, .w = @as(f32, @floatFromInt(map_w - 1)) * a.text.cw, .h = r.h };
-            a.map = m;
-            a.map_pitch = if (a.text.cw >= 14) 5 else 3;
-            const fit = @floor(m.h / a.map_pitch);
-            a.map_first = if (total <= fit) 0 else @intFromFloat(@round((total - fit + rows / 2) * at));
-            const y = m.y + (@as(f32, @floatFromInt(d.top)) - @as(f32, @floatFromInt(a.map_first))) * a.map_pitch;
+            const m: Rect = .{ .x = r.x + a.p.text.cw * 0.5, .y = r.y, .w = @as(f32, @floatFromInt(map_w - 1)) * a.p.text.cw, .h = r.h };
+            a.p.map = m;
+            a.p.map_pitch = if (a.p.text.cw >= 14) 5 else 3;
+            const fit = @floor(m.h / a.p.map_pitch);
+            a.p.map_first = if (total <= fit) 0 else @intFromFloat(@round((total - fit + rows / 2) * at));
+            const y = m.y + (top - @as(f32, @floatFromInt(a.p.map_first))) * a.p.map_pitch;
             const on = a.hovered(.map) or a.drag == .map;
-            if (total > rows) a.shape(.thumb, .{ .x = m.x - k, .y = y, .w = m.w + 2 * k, .h = @min(rows * a.map_pitch, m.y + m.h - y) }, @splat(2 * k), a.th.bg.mix(a.th.fg, if (on) 0.2 else 0.12));
+            if (total > rows) a.shape(.thumb, .{ .x = m.x - k, .y = y, .w = m.w + 2 * k, .h = @min(rows * a.p.map_pitch, m.y + m.h - y) }, @splat(2 * k), a.th.bg.mix(a.th.fg, if (on) 0.2 else 0.12));
             a.hit(.{ .x = b.x, .y = b.y, .w = map_w, .h = b.h }, .map);
         }
         // At the bottom once the last line shows; going on past it needs no bar.
-        a.addBar(.{ .of = .code }, a.column(b), false, d.top, count -| lines, @as(f32, @floatFromInt(lines)) / total);
+        const now = folding.progress(d);
+        a.addBar(.{ .of = .code }, a.column(b), false, now[0], now[1] -| lines, @as(f32, @floatFromInt(lines)) / @as(f32, @floatFromInt(now[1])));
     }
 
     /// The minimap is its own image, repainted when typing pauses.
     fn drawMap(a: *App) !void {
-        a.map_late = false;
-        const r = a.map orelse {
-            if (a.map_shown) try a.t.removeImage(map_image);
-            a.map_shown = false;
-            a.map_hash = 0;
+        a.p.map_late = false;
+        const r = a.p.map orelse {
+            if (a.p.map_shown) try a.t.removeImage(map_image + a.p.slot);
+            a.p.map_shown = false;
+            a.p.map_hash = 0;
             return;
         };
         const d = a.doc().?;
         var h: std.hash.Wyhash = .init(0);
-        for ([_]u64{ @intFromPtr(d), d.version, a.map_first, d.buf.lineCount(), @intFromFloat(r.x), @intFromFloat(r.w), @intFromFloat(r.h) }) |v| h.update(std.mem.asBytes(&v));
+        for ([_]u64{ @intFromPtr(d), d.version, a.p.map_first, folding.count(d), @intFromFloat(r.x), @intFromFloat(r.w), @intFromFloat(r.h) }) |v| h.update(std.mem.asBytes(&v));
         const hash = h.final();
-        if (hash == a.map_hash and !a.force) return;
-        const typing = a.focus == .code and a.map_shown and a.drag == .none and a.t.now() - a.last_input < 35;
+        if (hash == a.p.map_hash and !a.force) return;
+        const typing = a.focus == .code and a.p.map_shown and a.drag == .none and a.t.now() - a.last_input < 35;
         if (typing and !a.force) {
-            a.map_late = true;
+            a.p.map_late = true;
             return;
         }
-        a.map_hash = hash;
-        a.map_shown = true;
+        a.p.map_hash = hash;
+        a.p.map_shown = true;
         try a.paint.reset(@intFromFloat(r.w), @intFromFloat(r.h));
-        const pitch: usize = @intFromFloat(a.map_pitch);
+        const pitch: usize = @intFromFloat(a.p.map_pitch);
         const wide: usize = if (a.t.cw >= 14) 2 else 1;
         const cols = a.paint.w / wide;
-        var state = d.stateAt(a.map_first);
+        var state = d.stateAt(folding.lineAt(d, a.p.map_first));
         var buf: [doc_mod.lex_limit]u8 = undefined;
         var kinds: [doc_mod.lex_limit]syntax.Kind = undefined;
-        const n = @min(a.paint.h / pitch, d.buf.lineCount() -| a.map_first);
+        const n = @min(a.paint.h / pitch, folding.count(d) -| a.p.map_first);
+        const solid = d.folds.items.len == 0;
         for (0..n) |i| {
-            const s = d.lineHead(a.map_first + i, &buf);
+            const line = if (solid) a.p.map_first + i else folding.lineAt(d, a.p.map_first + i);
+            if (!solid) state = d.stateAt(line);
+            const s = d.lineHead(line, &buf);
             if (s.len < buf.len) state = syntax.line(d.lang, state, s, &kinds) else @memset(&kinds, .text);
             var col: usize = 0;
             for (s, 0..) |c, j| {
@@ -3777,51 +4319,7 @@ pub const App = struct {
                 col += if (c == '\t') d.indent - col % d.indent else 1;
             }
         }
-        try a.t.image(map_image, -44, @round(r.x), r.y, &a.paint);
-    }
-
-    fn drawFind(a: *App, body: Box) void {
-        const w = @min(body.w - 4, 58);
-        if (w < 30) return;
-        const b: Box = .{ .x = body.x + body.w - w - 2, .y = body.y, .w = w, .h = if (a.replacing) 4 else 3 };
-        a.popup(b);
-        const f = a.th;
-        const info_w: i32 = 17;
-        const in: Box = .{ .x = b.x + 2, .y = b.y + 1, .w = w - info_w - 13, .h = 1 };
-        a.field(.pop, in, &a.find_in, a.focus == .find, "Find");
-        a.hit(in, .find_field);
-        const d = a.doc().?;
-        const n = a.finder.count();
-        const s = if (a.find_in.buf.items.len == 0)
-            ""
-        else if (!a.finder.fresh(d))
-            "changed"
-        else if (a.finder.scanning())
-            a.print("{d}… {d}%", .{ n, 100 * (if (a.finder.phase == .after) a.finder.pos - a.finder.origin else d.buf.len() - a.finder.origin + a.finder.pos) / @max(d.buf.len(), 1) })
-        else if (a.finder.full)
-            "over 5 million"
-        else if (n == 0)
-            "no matches"
-        else if (a.finder.rank(d.main().lo())) |i|
-            a.print("{d} of {d}", .{ i, n })
-        else
-            a.print("{d} found", .{n});
-        _ = a.put(in.x + in.w + 1, in.y, info_w, if (n == 0 and !a.finder.scanning()) f.warn else f.dim, s);
-        const bx = b.x + b.w - 11;
-        const buttons = [_]struct { gui.Sym, []const u8, Act }{ .{ .arrow_up, "↑", .{ .cmd = .find_prev } }, .{ .arrow_down, "↓", .{ .cmd = .find_next } }, .{ .close, "×", .close_find } };
-        for (buttons, 0..) |x, i| {
-            const at = bx + @as(i32, @intCast(i)) * 3;
-            a.sym(.ctl, at, in.y, x[0], if (a.hovered(x[2])) f.fg else f.dim, x[1]);
-            a.hit(.{ .x = at, .y = in.y, .w = 3, .h = 1 }, x[2]);
-        }
-        if (!a.replacing) return;
-        const rep: Box = .{ .x = in.x, .y = in.y + 1, .w = in.w, .h = 1 };
-        a.field(.pop, rep, &a.replace_in, a.focus == .replace, "Replace with");
-        a.hit(rep, .replace_field);
-        _ = a.put(rep.x + rep.w + 1, rep.y, 9, if (a.hovered(.replace_one)) f.fg else f.dim, "Replace");
-        a.hit(.{ .x = rep.x + rep.w + 1, .y = rep.y, .w = 8, .h = 1 }, .replace_one);
-        _ = a.put(rep.x + rep.w + 10, rep.y, 12, if (a.hovered(.replace_all)) f.fg else f.dim, "Replace all");
-        a.hit(.{ .x = rep.x + rep.w + 10, .y = rep.y, .w = 11, .h = 1 }, .replace_all);
+        try a.t.image(map_image + a.p.slot, -44, @round(r.x), r.y, &a.paint);
     }
 
     /// The buttons for the sidebar, on the side where that is. Returns the
@@ -3847,7 +4345,7 @@ pub const App = struct {
     /// the columns used.
     fn drawServers(a: *App, x0: i32, y: i32) i32 {
         const f = a.th;
-        if (!a.set.lsp or a.intel.client.servers.items.len == 0) return 0;
+        if (!a.set.lsp or a.intel.client.servers.items.len == 0 and a.intel.client.missing.count() == 0) return 0;
         const at: Box = .{ .x = x0, .y = y, .w = 4, .h = 1 };
         const over = a.hovered(.{ .intel = .servers }) or a.intel.menu;
         if (over) a.shape(.under, a.px(at).inset(1), @splat(3 * a.u()), f.bg.mix(f.fg, 0.12));
@@ -3882,25 +4380,26 @@ pub const App = struct {
         left += 4;
         left += a.drawServers(left, b.y) + 1;
         left += changes.drawBranch(a, left, b.y);
+        left += runner.drawChip(a, left, b.y);
         const d = a.file() orelse {
             if (a.msg_len > 0) _ = a.put(left, b.y, b.w - left - 2, if (a.msg_bad) f.warn else f.fg, a.msg[0..a.msg_len]);
             return;
         };
         const size = d.buf.len();
         const parts = [_][]const u8{
-            if (d.image != null) "PNG" else if (d.view == .preview) "Preview" else if (d.binary) "Binary" else if (d.view == .notebook) "Notebook" else if (d.view == .table) "Table" else d.lang.name,
+            if (d.image != null) "PNG" else if (d.is_pdf) "PDF" else if (d.view == .preview) "Preview" else if (d.binary) "Binary" else if (d.view == .notebook) "Notebook" else if (d.view == .table) "Table" else d.lang.name,
             if (d.image != null or d.binary or d.view == .notebook or d.view == .table or d.view == .preview) "" else if (d.tabs) "Tabs" else a.print("{d} spaces", .{d.indent}),
             if (d.crlf and d.image == null and !d.binary) "CRLF" else "",
             if (size >= 1 << 30) a.print("{d:.1} GB", .{@as(f64, @floatFromInt(size)) / (1 << 30)}) else if (size >= 1 << 20) a.print("{d:.1} MB", .{@as(f64, @floatFromInt(size)) / (1 << 20)}) else a.print("{d:.1} KB", .{@as(f64, @floatFromInt(size)) / 1024}),
             if (d.image != null or d.view == .notebook or d.binary) "" else if (d.buf.indexing()) a.print("counting lines {d:.0}%", .{d.buf.indexed() * 100}) else a.print("{d} lines", .{d.buf.lineCount()}),
             if (d.sels.items.len > 1) a.print("{d} cursors", .{d.sels.items.len}) else if (!d.main().empty()) a.print("{d} selected", .{d.main().hi() - d.main().lo()}) else "",
-            if (d.image != null or d.view == .preview) "" else if (d.view == .table) table.where(a, d) else if (d.view == .notebook) notebook.describe(a, d) else a.print("{d}:{d}", .{ d.buf.lineOf(d.main().head) + 1, d.colOf(d.main().head) + 1 }),
+            if (d.is_pdf and d.view == .preview) pdf.describe(a, d) else if (d.image != null or d.view == .preview) "" else if (d.view == .table) table.where(a, d) else if (d.view == .notebook) notebook.describe(a, d) else a.print("{d}:{d}", .{ d.buf.lineOf(d.main().head) + 1, d.colOf(d.main().head) + 1 }),
         };
         for (parts, 0..) |s, i| {
             if (s.len == 0) continue;
             const n = term.width(s);
             if (right - n < left + 22) break;
-            const go: ?Cmd = if (d.image != null) null else if (i == 1) .settings else if (i == 6 and d.view != .notebook) .goto else null;
+            const go: ?Cmd = if (d.image != null or d.is_pdf) null else if (i == 1) .settings else if (i == 6 and d.view != .notebook) .goto else null;
             const at: Box = .{ .x = right - n - 1, .y = b.y, .w = n + 2, .h = 1 };
             if (go) |c| a.hit(at, .{ .cmd = c });
             _ = a.put(right - n, b.y, n, if (go != null and a.hovered(.{ .cmd = go.? })) f.fg else f.dim, s);
@@ -3915,124 +4414,6 @@ pub const App = struct {
             const p = if (d.path) |p| files.relative(a.root, p) orelse p else d.name();
             _ = a.put(left, b.y, room, f.dim, if (d.damaged()) "This file was cut short on disk; missing parts show as dots" else p);
         }
-    }
-
-    fn drawPicker(a: *App, cols: i32, rows: i32) void {
-        const f = a.th;
-        const k = a.u();
-        const w = @min(cols - 4, @as(i32, if (a.mode == .grep or a.mode == .places) 110 else if (a.mode == .goto) 40 else 76));
-        const total: i32 = @intCast(@min(a.items.items.len, 1000));
-        const h = if (a.mode == .goto) 0 else @max(@min(total, @min(rows - 8, 16)), 1);
-        const b: Box = .{ .x = @divFloor(cols - w, 2), .y = @min(@divFloor(rows, 7) + 1, 5), .w = w, .h = h + 3 + @as(i32, if (h > 0) 1 else 0) };
-        a.popup(b);
-        a.field(.pop, .{ .x = b.x + 2, .y = b.y + 1, .w = w - 4, .h = 1 }, &a.pick_in, true, switch (a.mode) {
-            .files => "Open a file by name",
-            .commands => "Run a command",
-            .grep => "Search in all files",
-            .goto => "Line, or line:column",
-            .projects => "Open a project by name, or type a path like ~/dev",
-            .places => a.intel.title,
-            .branches => "Switch to a branch, or type a new name",
-        });
-        if (h == 0) return;
-        const vis: usize = @intCast(h);
-        if (a.item < a.item_top) a.item_top = a.item;
-        if (a.item >= a.item_top + vis) a.item_top = a.item + 1 - vis;
-        if (total == 0) {
-            const s = switch (a.mode) {
-                .grep => if (a.pick_in.buf.items.len < 2) "Type at least two characters" else if (a.grep != null and !a.grep.?.done.load(.acquire)) "Searching…" else "No matches",
-                .files => if (!a.walker.?.done.load(.acquire)) "Looking for files…" else "No matching files",
-                else => "No matches",
-            };
-            _ = a.put(b.x + 3, b.y + 3, w - 6, f.faint, s);
-            return;
-        }
-        for (a.item_top..@min(a.items.items.len, a.item_top + vis), 0..) |i, row| {
-            const at: Box = .{ .x = b.x + 2, .y = b.y + 3 + @as(i32, @intCast(row)), .w = w - 4, .h = 1 };
-            const on = i == a.item;
-            if (on or a.hovered(.{ .item = i })) a.shape(.pop, a.px(at), @splat(3 * k), if (on) f.pop.mix(f.accent, 0.36) else f.pop.mix(f.fg, 0.07));
-            a.hit(at, .{ .item = i });
-            const index = a.items.items[i].index;
-            const x = at.x + 1;
-            const room = at.w - 2;
-            switch (a.mode) {
-                .goto => {},
-                .commands => {
-                    const c = commands[index];
-                    _ = a.put(x, at.y, room, if (on) f.fg else f.dim, c.title);
-                    const s = a.keyName(c.cmd);
-                    _ = a.put(at.x + at.w - 1 - term.width(s), at.y, 24, if (on) f.dim else f.faint, s);
-                },
-                .files => {
-                    const p = a.walker.?.found.slice()[index];
-                    var n: i32 = 0;
-                    if (a.showIcons()) {
-                        a.icon(.pop, x, at.y, std.fs.path.basename(p), null, false);
-                        n = 3;
-                    }
-                    n += a.put(x + n, at.y, room - n, if (on) f.fg else f.dim, std.fs.path.basename(p));
-                    if (std.fs.path.dirname(p)) |dir| if (room - n > 6) {
-                        _ = a.put(x + n + 2, at.y, room - n - 2, if (on) f.dim else f.faint, dir);
-                    };
-                },
-                .projects => {
-                    const p = a.places.items[index];
-                    var n: i32 = 0;
-                    if (a.showIcons()) {
-                        a.icon(.pop, x, at.y, std.fs.path.basename(p), false, index >= a.recent);
-                        n = 3;
-                    }
-                    n += a.put(x + n, at.y, room - n, if (on) f.fg else f.dim, std.fs.path.basename(p));
-                    const tag: i32 = if (index < a.recent) 7 else 0;
-                    if (std.fs.path.dirname(p)) |dir| if (room - n - tag > 8) {
-                        _ = a.put(x + n + 2, at.y, room - n - tag - 3, if (on) f.dim else f.faint, a.short(dir));
-                    };
-                    if (tag > 0) _ = a.put(at.x + at.w - 7, at.y, 6, if (on) f.dim else f.faint, "recent");
-                },
-                .branches => {
-                    const list = a.git.branches.items;
-                    if (index >= list.len) {
-                        _ = a.put(x, at.y, room, if (on) f.fg else f.dim, a.print("Create branch “{s}”", .{a.pick_in.buf.items}));
-                    } else {
-                        const here = std.mem.eql(u8, list[index], a.git.branch);
-                        _ = a.put(x, at.y, room - 8, if (on or here) f.fg else f.dim, list[index]);
-                        if (here) _ = a.put(at.x + at.w - 8, at.y, 7, f.accent, "current");
-                    }
-                },
-                .places => {
-                    const m = a.intel.places.items[index];
-                    const where = a.print("{s}:{d}", .{ files.relative(a.root, m.path) orelse a.short(m.path), m.line + 1 });
-                    const ww = @min(term.width(where), @divFloor(room, 2));
-                    _ = a.put(at.x + at.w - 1 - ww, at.y, ww, if (on) f.dim else f.faint, where);
-                    var n: i32 = 0;
-                    if (m.level > 0) {
-                        a.sym(.ctl, x, at.y, if (m.level == 1) .failure else if (m.level == 2) .warning else .info, intel.levelColor(a, m.level), if (m.level == 1) "●" else if (m.level == 2) "▲" else "■");
-                        n = 3;
-                    }
-                    _ = a.put(x + n, at.y, room - ww - 2 - n, if (on) f.fg else f.dim, m.text);
-                },
-                .grep => {
-                    const m = a.grep.?.found.slice()[index];
-                    const where = a.print("{s}:{d}", .{ m.path, m.line + 1 });
-                    const ww = @min(term.width(where), @divFloor(room, 2));
-                    _ = a.put(at.x + at.w - 1 - ww, at.y, ww, if (on) f.dim else f.faint, where);
-                    _ = a.put(x, at.y, room - ww - 2, if (on) f.fg else f.dim, m.text);
-                    // Underline the hit inside the line.
-                    if (@import("text.zig").find(m.text, a.pick_in.buf.items, a.finder.ignores(a.pick_in.buf.items))) |p| {
-                        const from = term.width(m.text[0..p]);
-                        var c = from;
-                        while (c < from + term.width(a.pick_in.buf.items) and c < room - ww - 3) : (c += 1) if (a.cell(x + c, at.y)) |q| {
-                            q.style.fg = f.accent.mix(f.fg, 0.25);
-                            q.style.bold = true;
-                        };
-                    }
-                },
-            }
-        }
-        const n = a.items.items.len;
-        const large = if (a.mode == .grep and a.grep != null) a.grep.?.large.load(.monotonic) else 0;
-        const s = a.print("{s}{s}", .{ if (large > 0) a.print("{d} file{s} over 16 MB not searched   ", .{ large, if (large == 1) "" else "s" }) else "", if (a.mode == .grep and n == 5000) "first 5000" else a.print("{d}", .{n}) });
-        if (n > vis or large > 0) _ = a.put(b.x + b.w - 3 - term.width(s), b.y + 2, b.w - 6, f.faint, s);
     }
 
     fn drawPrompt(a: *App, cols: i32, rows: i32) void {

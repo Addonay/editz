@@ -30,19 +30,22 @@ const help =
     \\
 ;
 
-const Target = struct { path: []const u8, line: usize };
+const Target = struct { path: []const u8, line: usize, col: usize = 0 };
 
 /// `name:12` and `name:12:5`, unless a file is really called that.
 fn target(io: Io, arg: []const u8) Target {
     if (Io.Dir.cwd().access(io, arg, .{})) |_| return .{ .path = arg, .line = 0 } else |_| {}
     var path = arg;
     var line: usize = 0;
+    var col: usize = 0;
     for (0..2) |_| {
         const i = std.mem.findScalarLast(u8, path, ':') orelse break;
-        line = std.fmt.parseInt(usize, path[i + 1 ..], 10) catch break;
+        const n = std.fmt.parseInt(usize, path[i + 1 ..], 10) catch break;
+        col = line;
+        line = n;
         path = path[0..i];
     }
-    return .{ .path = path, .line = line };
+    return .{ .path = path, .line = line, .col = col };
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -69,7 +72,7 @@ pub fn main(init: std.process.Init) !void {
         const t = target(io, arg);
         const full = if (cwd.realPathFile(io, t.path, &buf)) |n| try arena.dupe(u8, buf[0..n]) else |_| try std.fs.path.resolve(arena, &.{ here, t.path });
         const dir = if (cwd.statFile(io, full, .{})) |st| st.kind == .directory else |_| false;
-        if (dir) root = full else try targets.append(arena, .{ .path = full, .line = t.line });
+        if (dir) root = full else try targets.append(arena, .{ .path = full, .line = t.line, .col = t.col });
     }
     const files = @import("files.zig");
     // A file from elsewhere brings its own folder along.
@@ -100,10 +103,13 @@ pub fn main(init: std.process.Init) !void {
 
     var app: ui.App = try .init(io, init.gpa, &t, env, root orelse here, state, config);
     defer app.deinit();
-    for (targets.items) |x| try app.openAt(x.path, x.line);
-    if (targets.items.len > 1) app.active = 0;
+    for (targets.items) |x| {
+        try app.openAt(x.path, x.line);
+        if (x.col > 1 and app.goto_line == null) if (app.doc()) |d| if (d.view == .text) d.select(.at(d.posAt(d.buf.lineOf(d.main().head), x.col - 1)));
+    }
+    if (targets.items.len > 1) app.p.front = 0;
     if (targets.items.len == 0) try app.restore();
-    try app.run();
+    try app.loop();
 }
 
 test {

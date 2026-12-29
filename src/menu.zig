@@ -43,6 +43,9 @@ const for_tab = [_]Item{
     .{ .do = .close_others, .title = "Close others" },
     .{ .do = .close_right, .title = "Close to the right" },
     .{ .do = .line },
+    .{ .do = .{ .cmd = .split_right }, .title = "Split right" },
+    .{ .do = .{ .cmd = .split_down }, .title = "Split down" },
+    .{ .do = .line },
     .{ .do = .copy_path, .title = "Copy path" },
     .{ .do = .copy_relative, .title = "Copy relative path" },
     .{ .do = .reveal, .title = "Show in sidebar" },
@@ -118,7 +121,7 @@ pub fn open(a: *App, act: ui.Act) !bool {
         },
         .tab, .tab_close => |i| blk: {
             try a.show(i);
-            path = a.docs.items[i].path orelse "";
+            path = a.p.tabs.items[i].path orelse "";
             break :blk &for_tab;
         },
         .code => blk: {
@@ -222,16 +225,16 @@ fn run(a: *App, i: usize) !void {
         .close => try a.command(.close),
         .close_others, .close_right => {
             const keep = a.file() orelse return;
-            const from = std.mem.findScalar(@TypeOf(keep), a.docs.items, keep) orelse return;
+            const from = a.p.indexOf(keep) orelse return;
             var left: usize = 0;
-            var k = a.docs.items.len;
+            var k = a.p.tabs.items.len;
             while (k > (if (do == .close_right) from + 1 else 0)) {
                 k -= 1;
-                const d = a.docs.items[k];
+                const d = a.p.tabs.items[k];
                 if (d == keep) continue;
-                if (d.dirty() or d.job != null) left += 1 else a.closeDoc(d);
+                if (d.dirty() or d.job != null) left += 1 else a.closeTab(a.p, d);
             }
-            for (a.docs.items, 0..) |d, j| if (d == keep) try a.show(j);
+            try a.show(a.p.indexOf(keep).?);
             if (left > 0) a.say(false, "{d} tabs with unsaved changes stay open", .{left});
         },
         .reveal => {

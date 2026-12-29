@@ -10,13 +10,17 @@ const syntax = @import("syntax.zig");
 const term = @import("term.zig");
 const files = @import("files.zig");
 const canvas = @import("canvas.zig");
+const window = @import("window.zig");
+const intel = @import("intel.zig");
+const gui = @import("gui.zig");
+const Rect = canvas.Rect;
 const App = ui.App;
 const Doc = doc_mod.Doc;
 const Box = ui.Box;
 const Color = canvas.Color;
 const key = term.key;
 
-pub const Act = union(enum) { files, git, row: usize, check: usize, commit, message, branch, sync, view_row: usize };
+pub const Act = union(enum) { files, git, row: usize, check: usize, commit, message, branch, sync, view_row: usize, card, see_commit, copy_commit, unshallow };
 
 pub const State = struct {
     row: usize = 0,
@@ -29,11 +33,35 @@ pub const State = struct {
     /// The file that "Throw away changes" asks about.
     victim: []u8 = "",
     victim_new: bool = false,
+    /// Where the last change of the current line is described, and which.
+    blame_at: ?Rect = null,
+    blame: git.Author = .{},
+    /// When the mouse came to rest there.
+    rested: i64 = 0,
+    card: ?Card = null,
 
     pub fn deinit(s: *State, gpa: Allocator) void {
+        if (s.card) |*c| c.arena.deinit();
         s.message.buf.deinit(gpa);
         gpa.free(s.victim);
     }
+};
+
+/// A commit, shown while the mouse is on it.
+const Card = struct {
+    arena: std.heap.ArenaAllocator,
+    who: git.Author,
+    /// Of the line it belongs to.
+    at: Rect,
+    x: f32,
+    /// Empty until git has answered.
+    text: []const u8 = "",
+    when: []const u8 = "",
+    known: bool = false,
+    shallow: bool = false,
+    copied: bool = false,
+    scroll: f32 = 0,
+    box: Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
 };
 
 const Row = union(enum) { head: Section, file: usize };
@@ -87,6 +115,7 @@ pub fn letter(m: git.Mark) []const u8 {
 pub fn patience(a: *App) i32 {
     const r = &a.git;
     if (!a.set.git) return 1000;
+    if (a.changes.rested != 0) return 60;
     if (r.stale and r.state != .none) return 100;
     if (a.file()) |d| if (r.files.get(d.uid)) |f| if (f.known and f.version != d.version) return 60;
     return 1000;
@@ -107,8 +136,16 @@ pub fn tick(a: *App) !bool {
     while (r.take()) |j| {
         defer r.release(j);
         if (try r.accept(j)) changed = true;
+        // It pointed into the old answer.
+        if (j.kind == .blame) a.changes.blame_at = null;
         if (j.kind == .action) try finished(a, j);
-        if (j.kind == .branches and a.focus == .pick and a.mode == .branches) try a.filter();
+        if (j.kind == .message) try told(a, j);
+        if (j.kind == .patch and j.ok) try a.showText(try a.theme_arena.allocator().dupe(u8, j.name), j.out);
+        if (j.kind == .branches and a.focus == .pick and a.mode == .branches) try @import("picker.zig").filter(a);
+    }
+    if (a.changes.rested != 0 and now - a.changes.rested >= a.set.hover_delay) {
+        a.changes.rested = 0;
+        try ask(a);
     }
     switch (r.state) {
         .unknown => {
@@ -420,6 +457,20 @@ pub fn click(a: *App, x: Act, right: bool) !void {
             }
         },
         .commit => try commit(a),
+        .card => {},
+        .see_commit => if (a.changes.card) |*c| {
+            const id = c.who.id;
+            try a.git.start(.{ .kind = .patch, .name = id[0..@min(id.len, 7)] }, &.{ "show", "--stat", "--patch", "--no-ext-diff", id, "--" });
+            closeCard(a);
+        },
+        .copy_commit => if (a.changes.card) |*c| {
+            try a.setClip(c.who.id);
+            c.copied = true;
+        },
+        .unshallow => {
+            try act(a, "Fetch", true, &.{ "fetch", "--unshallow" });
+            closeCard(a);
+        },
         .message => a.focus = .message,
         .branch => _ = try command(a, .branches),
         .sync => _ = try command(a, syncOf(a)),
@@ -671,35 +722,48 @@ pub fn drawBranch(a: *App, x: i32, y: i32) i32 {
 
 // ---- beside the text -------------------------------------------------------
 
-/// Bars beside new and changed lines; `x` is the first column of the text.
-pub fn drawMarks(a: *App, d: *Doc, x: i32, y0: i32, rows: usize) void {
+/// Bars at the left edge beside new and changed lines.
+pub fn drawMarks(a: *App, d: *Doc, lines: []const App.Line, x: i32, y0: i32) void {
     if (!a.set.git or !a.set.git_marks) return;
     const f = a.git.files.get(d.uid) orelse return;
     const k = a.u();
-    for (f.hunks.items) |h| {
-        if (h.b0 > d.top + rows) break;
-        if (h.b1 < d.top) continue;
-        const gone = h.b0 == h.b1;
-        const ink = if (gone) a.th.failure else if (h.a0 == h.a1) a.th.good else a.th.warn;
-        if (gone) {
+    var next: usize = 0;
+    var bar: ?canvas.Rect = null;
+    var bar_ink: Color = undefined;
+    var bar_of: usize = 0;
+    const hunks = f.hunks.items;
+    for (lines) |l| {
+        while (next < hunks.len and hunks[next].b1 <= l.p.line and !(hunks[next].b0 == hunks[next].b1 and hunks[next].b0 == l.p.line)) next += 1;
+        if (next >= hunks.len) break;
+        const h = hunks[next];
+        if (h.b0 > l.p.line) continue;
+        const y = y0 + l.y;
+        if (h.b0 == h.b1) {
             // Removed lines leave a short stroke between two lines.
-            if (h.b0 < d.top or h.b0 >= d.top + rows) continue;
-            const y = y0 + @as(i32, @intCast(h.b0 - d.top));
-            const r = a.px(.{ .x = x - 2, .y = y, .w = 2, .h = 1 });
-            if (a.t.graphics) a.shape(.guides, .{ .x = r.x + a.text.cw * 0.4, .y = @max(r.y - k, 0), .w = a.text.cw * 1.1, .h = 2 * k }, @splat(k), ink) else _ = a.put(x - 2, y, 1, ink, "▔");
+            if (!l.p.first) continue;
+            const r = a.px(.{ .x = x, .y = y, .w = 2, .h = 1 });
+            if (a.t.graphics) a.shape(.guides, .{ .x = r.x + a.p.text.cw * 0.2, .y = @max(r.y - k, 0), .w = a.p.text.cw * 1.1, .h = 2 * k }, @splat(k), a.th.failure) else _ = a.put(x, y, 1, a.th.failure, "▔");
             continue;
         }
-        const lo = @max(h.b0, d.top);
-        const hi = @min(h.b1, d.top + rows);
-        if (hi <= lo) continue;
-        const y = y0 + @as(i32, @intCast(lo - d.top));
-        if (a.t.graphics) {
-            const r = a.px(.{ .x = x - 2, .y = y, .w = 1, .h = @intCast(hi - lo) });
-            a.shape(.guides, .{ .x = @round(r.x + a.text.cw * 0.4), .y = r.y + 1, .w = @max(1.6 * k, 2), .h = r.h - 2 }, @splat(k), ink);
-        } else for (0..hi - lo) |i| {
-            _ = a.put(x - 2, y + @as(i32, @intCast(i)), 1, ink, "▎");
+        const ink = if (h.a0 == h.a1) a.th.good else a.th.warn;
+        if (!a.t.graphics) {
+            _ = a.put(x, y, 1, ink, "▎");
+            continue;
         }
+        const r = a.px(.{ .x = x, .y = y, .w = 1, .h = 1 });
+        const one: canvas.Rect = .{ .x = @round(r.x + a.p.text.cw * 0.2), .y = r.y, .w = @max(1.6 * k, 2), .h = r.h };
+        if (bar) |*b| {
+            if (bar_of == next and b.bottom() >= one.y - 0.5) {
+                b.h = one.bottom() - b.y;
+                continue;
+            }
+            a.shape(.guides, .{ .x = b.x, .y = b.y + 1, .w = b.w, .h = b.h - 2 }, @splat(k), bar_ink);
+        }
+        bar = one;
+        bar_ink = ink;
+        bar_of = next;
     }
+    if (bar) |b| a.shape(.guides, .{ .x = b.x, .y = b.y + 1, .w = b.w, .h = b.h - 2 }, @splat(k), bar_ink);
 }
 
 /// Who last changed a line, shown after its end.
@@ -708,15 +772,220 @@ pub fn drawBlame(a: *App, d: *Doc, line: usize, x: i32, y: i32, room: i32) void 
     const f = a.git.files.get(d.uid) orelse return;
     const b = f.blame orelse return;
     if (f.version != d.version) return;
-    const ink = a.th.bg.mix(a.th.fg, 0.32);
+    const ink = a.th.bg.mix(a.th.fg, 0.36);
     const from = git.origin(f.hunks.items, line) orelse {
         _ = a.put(x, y, room, ink, "Not committed yet");
         return;
     };
     if (from >= b.lines.len) return;
     const who = b.authors[b.lines[from]];
+    var buf: [32]u8 = undefined;
+    const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(a.io).nanoseconds, std.time.ns_per_s));
+    const left: i32 = if (a.t.graphics) 3 else 0;
+    if (left > 0) a.sym(.under, x, y, .file_git, ink, "");
+    const w = a.put(x + left, y, room - left, ink, a.print("{s}, {s}   {s}", .{ who.name, git.ago(&buf, who.time, now), who.summary }));
+    if (a.drawing == null or a.p != a.drawing.? or a.focus == .tree and a.hover_in != a.p) return;
+    a.changes.blame_at = a.px(.{ .x = x, .y = y, .w = left + w, .h = 1 });
+    a.changes.blame = who;
+}
+
+// ---- the card of a commit --------------------------------------------------
+
+pub fn closeCard(a: *App) void {
+    const c = &(a.changes.card orelse return);
+    c.arena.deinit();
+    a.changes.card = null;
+}
+
+/// The mouse moved: maybe a commit is asked for, maybe its card goes away.
+pub fn mouseMoved(a: *App) bool {
+    const st = &a.changes;
+    const on = if (st.blame_at) |r| r.contains(a.mouse.x, a.mouse.y) else false;
+    st.rested = 0;
+    if (st.card) |c| {
+        if (on or !c.known or c.box.inset(-0.75 * a.t.ch).contains(a.mouse.x, a.mouse.y)) return false;
+        closeCard(a);
+        return true;
+    }
+    if (on and a.drag == .none) st.rested = a.t.now();
+    return false;
+}
+
+fn ask(a: *App) !void {
+    const st = &a.changes;
+    const at = st.blame_at orelse return;
+    if (!at.contains(a.mouse.x, a.mouse.y) or a.focus == .pick or a.focus == .prompt or a.focus == .settings or a.menu.isOpen()) return;
+    closeCard(a);
+    var arena: std.heap.ArenaAllocator = .init(a.gpa);
+    errdefer arena.deinit();
+    const al = arena.allocator();
+    const b = st.blame;
+    const who: git.Author = .{ .name = try al.dupe(u8, b.name), .mail = try al.dupe(u8, b.mail), .id = try al.dupe(u8, b.id), .summary = try al.dupe(u8, b.summary), .time = b.time, .edge = b.edge };
+    // The first commit of all is an edge too; only a shallow copy lacks some.
+    var shallow = false;
+    if (who.edge) if (std.Io.Dir.cwd().statFile(a.io, a.print("{s}/.git/shallow", .{a.git.top}), .{})) |_| {
+        shallow = true;
+    } else |_| {};
+    // Git knows the time zone.
+    try a.git.start(.{ .kind = .message, .name = b.id }, &.{ "show", "--no-patch", "--date=format-local:%s %z", "--format=%cd%n%B", b.id, "--" });
+    st.card = .{ .arena = arena, .who = who, .at = at, .x = a.mouse.x, .shallow = shallow };
+}
+
+fn told(a: *App, j: *git.Job) !void {
+    const c = &(a.changes.card orelse return);
+    if (!std.mem.eql(u8, c.who.id, j.name)) return;
+    // The mouse may have gone on meanwhile.
+    if (!c.at.contains(a.mouse.x, a.mouse.y)) return closeCard(a);
+    const al = c.arena.allocator();
+    c.known = true;
+    c.text = c.who.summary;
+    if (!j.ok) return;
+    const nl = std.mem.findScalar(u8, j.out, '\n') orelse return;
+    c.text = try al.dupe(u8, std.mem.trim(u8, j.out[nl..], "\n "));
+    var it = std.mem.tokenizeScalar(u8, j.out[0..nl], ' ');
+    const at = std.fmt.parseInt(i64, it.next() orelse return, 10) catch return;
+    const zone = std.fmt.parseInt(i64, it.next() orelse "0", 10) catch 0;
+    const off = @divTrunc(zone, 100) * 3600 + @rem(zone, 100) * 60;
+    const now: i64 = @intCast(@divFloor(std.Io.Clock.real.now(a.io).nanoseconds, std.time.ns_per_s));
+    const day = 86400;
+    const days = @divFloor(now + off, day) - @divFloor(at + off, day);
+    const minute: u64 = @intCast(@divFloor(@mod(at + off, day), 60));
     var buf: [16]u8 = undefined;
-    _ = a.put(x, y, room, ink, a.print("{s}, {s} · {s}", .{ who.name, git.date(&buf, who.time), who.summary }));
+    c.when = try std.fmt.allocPrint(al, "{s} at {d}:{d:0>2} {s}", .{
+        if (days == 0) "Today" else if (days == 1) "Yesterday" else git.date(&buf, at + off),
+        (minute / 60 + 11) % 12 + 1,
+        minute % 60,
+        if (minute < 720) "AM" else "PM",
+    });
+}
+
+pub fn wheelCard(a: *App, up: bool) bool {
+    const c = &(a.changes.card orelse return false);
+    if (!c.box.contains(a.mouse.x, a.mouse.y)) return false;
+    c.scroll = @max(c.scroll + (if (up) -a.t.ch else a.t.ch) * 2, 0);
+    return true;
+}
+
+pub fn drawCard(a: *App) void {
+    const st = &a.changes;
+    const c = &(st.card orelse return);
+    // The line went somewhere else, or is another one now.
+    if (st.blame_at == null or !std.meta.eql(st.blame_at.?, c.at) or !std.mem.eql(u8, st.blame.id, c.who.id)) return closeCard(a);
+    if (!c.known) return;
+    if (!a.g.ready(a)) return plainCard(a, c);
+    const f = a.th;
+    const u = window.unit(a);
+    const size = window.textSize(a);
+    const W = @as(f32, @floatFromInt(a.t.cols)) * a.t.cw;
+    const pad = @round(10 * u);
+    const w = @min(@round(480 * u), W - 8 - 2 * pad);
+    const line = @round(size * 1.55);
+    var flow: intel.Flow = .{ .a = a, .r = .{ .x = 0, .y = 0, .w = w, .h = 0 }, .y = 0, .size = size, .dry = true, .fg = f.pop.mix(f.fg, 0.88), .dim = f.dim };
+    flow.markdown(c.text, &@import("syntax.zig").Lang.plain);
+    const tall = flow.y;
+    const body = @min(tall, 12 * line);
+    c.scroll = std.math.clamp(c.scroll, 0, tall - body);
+    const gap = @round(6 * u);
+    const small = size * 0.875;
+    var note: intel.Flow = .{ .a = a, .r = .{ .x = 0, .y = 0, .w = w - 28 * u, .h = 0 }, .y = 0, .size = small, .dry = true, .fg = flow.fg, .dim = f.dim };
+    const warning = "Shallow clone boundary: earlier history is missing, so these lines may come from an older commit.";
+    if (c.shallow) note.markdown(warning, &@import("syntax.zig").Lang.plain);
+    const button = @round(26 * u);
+    const extra: f32 = if (c.shallow) note.y + button + 4 * gap else 0;
+    const h = pad + line + gap + 1 + extra + gap + body + gap + 1 + gap + line + pad;
+    const up = c.at.y - h;
+    const view = a.px(a.p.box);
+    const box: Rect = .{ .x = @round(std.math.clamp(c.x, 4, @max(view.right() - w - 2 * pad - 8 * u, 4))), .y = @round(if (up >= 0) up else c.at.bottom()), .w = w + 2 * pad, .h = h };
+    c.box = box;
+    a.g.surface(a, box, 8 * u);
+    a.g.hit(box, .{ .git = .card });
+    const x = box.x + pad;
+    var y = box.y + pad;
+    a.g.sym(a, .person, .{ .x = x, .y = y, .w = 18 * u, .h = line }, 16 * u, f.dim);
+    const nw = a.g.text(a, .ui, size, .{ .x = x + 26 * u, .y = y, .w = w - 26 * u, .h = line }, .left, f.fg, c.who.name);
+    _ = a.g.text(a, .ui, size, .{ .x = x + 34 * u + nw, .y = y, .w = @max(w - 34 * u - nw, 0), .h = line }, .left, f.dim, c.who.mail);
+    y += line + gap;
+    a.g.shape(.{ .x = x, .y = y, .w = w, .h = 1 }, 0, f.border);
+    y += 1;
+    if (c.shallow) {
+        y += gap;
+        a.g.sym(a, .warning, .{ .x = x, .y = y, .w = 18 * u, .h = small * 1.55 }, 15 * u, f.warn);
+        note.dry = false;
+        note.r.x = x + 28 * u;
+        note.y = y;
+        note.markdown(warning, &@import("syntax.zig").Lang.plain);
+        y = note.y + gap;
+        const label = "Fetch Missing History";
+        const r: Rect = .{ .x = x + 28 * u, .y = y, .w = @ceil(a.g.width(.ui, small, label)) + 16 * u, .h = button };
+        a.g.box(r, 4 * u, f.border, f.pop.mix(f.fg, if (a.hovered(.{ .git = .unshallow })) 0.18 else 0.1));
+        _ = a.g.text(a, .ui, small, r, .center, f.fg, label);
+        a.g.hit(r, .{ .git = .unshallow });
+        y += button + gap;
+        a.g.shape(.{ .x = x, .y = y, .w = w, .h = 1 }, 0, f.border);
+        y += gap;
+    }
+    y += gap;
+    a.g.clip = .{ .x = x, .y = y, .w = w + pad, .h = body };
+    flow.dry = false;
+    flow.r.x = x;
+    flow.y = y - c.scroll;
+    flow.markdown(c.text, &@import("syntax.zig").Lang.plain);
+    a.g.clip = gui.everywhere;
+    if (tall > body + 1) a.g.shape(.{ .x = box.right() - 6 * u, .y = y + body * c.scroll / tall, .w = 3 * u, .h = body * body / tall }, 1.5 * u, f.pop.mix(f.fg, 0.25));
+    y += body + gap;
+    a.g.shape(.{ .x = x, .y = y, .w = w, .h = 1 }, 0, f.border);
+    y += 1 + gap;
+    _ = a.g.text(a, .ui, size, .{ .x = x, .y = y, .w = w, .h = line }, .left, f.dim, c.when);
+    // The commit itself, and its name to take along.
+    const id = c.who.id[0..@min(c.who.id.len, 7)];
+    const copy: Rect = .{ .x = x + w - 24 * u, .y = y, .w = 24 * u, .h = line };
+    if (a.hovered(.{ .git = .copy_commit })) a.g.shape(copy, 4 * u, f.pop.mix(f.fg, 0.12));
+    a.g.sym(a, if (c.copied) .check else .copy, copy, 14 * u, if (c.copied) f.good else f.dim);
+    a.g.hit(copy, .{ .git = .copy_commit });
+    a.g.shape(.{ .x = copy.x - 5 * u, .y = y + 3 * u, .w = 1, .h = line - 6 * u }, 0, f.border);
+    const iw = @ceil(a.g.width(.ui, size, id)) + 32 * u;
+    const go: Rect = .{ .x = copy.x - 9 * u - iw, .y = y, .w = iw, .h = line };
+    if (a.hovered(.{ .git = .see_commit })) a.g.shape(go, 4 * u, f.pop.mix(f.fg, 0.12));
+    a.g.sym(a, .file_git, .{ .x = go.x + 5 * u, .y = y, .w = 16 * u, .h = line }, 15 * u, f.dim);
+    _ = a.g.text(a, .ui, size, .{ .x = go.x + 26 * u, .y = y, .w = iw, .h = line }, .left, f.dim, id);
+    a.g.hit(go, .{ .git = .see_commit });
+}
+
+/// The same with letters only.
+fn plainCard(a: *App, c: *Card) void {
+    const cols: i32 = @intCast(a.t.cols);
+    const w = @min(64, cols - 2);
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, c.text, '\n');
+    while (it.next()) |l| if (lines.items.len < 12) lines.append(a.frame.allocator(), l) catch return;
+    const h: i32 = @intCast(lines.items.len + 4 + @as(usize, if (c.shallow) 2 else 0));
+    const row: i32 = @intFromFloat(@round(c.at.y / a.t.ch));
+    const x: i32 = @intFromFloat(@floor(c.x / a.t.cw));
+    const b: Box = .{ .x = std.math.clamp(x, 0, @max(cols - w, 0)), .y = if (row >= h) row - h else row + 1, .w = w, .h = h };
+    a.popup(b);
+    c.box = a.px(b);
+    a.hit(b, .{ .git = .card });
+    const f = a.th;
+    const n = a.put(b.x + 2, b.y, w - 4, f.fg, c.who.name);
+    _ = a.put(b.x + 3 + n, b.y, w - 5 - n, f.dim, c.who.mail);
+    var y = b.y + 2;
+    if (c.shallow) {
+        _ = a.put(b.x + 2, y, w - 4, f.warn, "Shallow clone: earlier history is missing");
+        _ = a.put(b.x + 2, y + 1, w - 4, f.accent, "Fetch Missing History");
+        a.hit(.{ .x = b.x + 2, .y = y + 1, .w = 21, .h = 1 }, .{ .git = .unshallow });
+        y += 2;
+    }
+    for (lines.items) |l| {
+        _ = a.put(b.x + 2, y, w - 4, f.fg, l);
+        y += 1;
+    }
+    _ = a.put(b.x + 2, b.y + h - 1, w - 20, f.dim, c.when);
+    const id = c.who.id[0..@min(c.who.id.len, 7)];
+    _ = a.put(b.x + w - 15, b.y + h - 1, 7, f.accent, id);
+    a.hit(.{ .x = b.x + w - 15, .y = b.y + h - 1, .w = 7, .h = 1 }, .{ .git = .see_commit });
+    const s = if (c.copied) "copied" else "copy";
+    _ = a.put(b.x + w - 7, b.y + h - 1, 6, f.accent, s);
+    a.hit(.{ .x = b.x + w - 7, .y = b.y + h - 1, .w = 6, .h = 1 }, .{ .git = .copy_commit });
 }
 
 // ---- the view of a file's changes ------------------------------------------
@@ -724,7 +993,7 @@ pub fn drawBlame(a: *App, d: *Doc, line: usize, x: i32, y: i32, room: i32) void 
 const ViewRow = struct { kind: enum { same, old, new, pair, gap }, a: ?usize = null, b: ?usize = null, n: usize = 0 };
 
 fn split(a: *const App) bool {
-    return a.code.w >= 110;
+    return a.p.code.w >= 110;
 }
 
 /// Changed lines with a little of what is around them.
@@ -899,7 +1168,7 @@ fn drawLine(a: *App, d: *Doc, b: Box, digits: i32, number: usize, s: []const u8,
 
 pub fn pressView(a: *App, d: *Doc, code: u21, mods: term.Mods) bool {
     if (!mods.none()) return false;
-    const page: usize = @intCast(@max(a.code.h - 2, 1));
+    const page: usize = @intCast(@max(a.p.code.h - 2, 1));
     switch (code) {
         key.up => d.view_top -|= 1,
         key.down => d.view_top += 1,

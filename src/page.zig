@@ -7,6 +7,7 @@ const canvas = @import("canvas.zig");
 const files = @import("files.zig");
 const gui = @import("gui.zig");
 const notebook = @import("notebook.zig");
+const pdf = @import("pdf.zig");
 const pictures = @import("pictures.zig");
 const syntax = @import("syntax.zig");
 const term = @import("term.zig");
@@ -19,7 +20,7 @@ const Doc = @import("doc.zig").Doc;
 const Rect = canvas.Rect;
 const key = term.key;
 
-pub const Mark = struct { bold: bool = false, italic: bool = false, code: bool = false, strike: bool = false, small: bool = false };
+pub const Mark = struct { bold: bool = false, italic: bool = false, code: bool = false, strike: bool = false, small: bool = false, marked: bool = false, raised: bool = false, lowered: bool = false };
 pub const Span = struct { text: []const u8, mark: Mark = .{}, href: []const u8 = "" };
 pub const Align = gui.Align;
 pub const TableRow = struct {
@@ -29,6 +30,27 @@ pub const TableRow = struct {
     sub: bool = false,
     /// How many cells at the start name the row.
     lead: usize = 0,
+};
+
+/// What a quote warns of.
+pub const Alert = enum {
+    none,
+    note,
+    tip,
+    important,
+    warning,
+    caution,
+
+    pub fn name(x: Alert) []const u8 {
+        return switch (x) {
+            .none => "",
+            .note => "Note",
+            .tip => "Tip",
+            .important => "Important",
+            .warning => "Warning",
+            .caution => "Caution",
+        };
+    }
 };
 
 pub const Block = struct {
@@ -48,408 +70,40 @@ pub const Block = struct {
     rows: []const TableRow = &.{},
     aligns: []const Align = &.{},
     width: f32 = 0,
+    alert: Alert = .none,
+    /// How far in its first quote is.
+    outer: u8 = 0,
+    /// How many of its quotes the block before is in too.
+    joined: u8 = 0,
+    /// The name of an alert.
+    title: bool = false,
+    /// A note at the end of the page.
+    small: bool = false,
+    /// What links in the page call it.
+    anchor: []const u8 = "",
 };
 const Blocks = std.ArrayList(Block);
 const Spans = std.ArrayList(Span);
 
-// ---- Markdown --------------------------------------------------------------
+/// Read Markdown.
+pub const markdown = @import("markdown.zig").read;
+const local = @import("markdown.zig").local;
+const unescape = @import("markdown.zig").unescape;
 
 fn trimmed(s: []const u8) []const u8 {
     return std.mem.trim(u8, s, " \t\r");
 }
-
-/// The marker at the start of a list item, and what follows it.
-fn itemOf(t: []const u8) ?struct { []const u8, []const u8 } {
-    if (t.len >= 1 and std.mem.findScalar(u8, "-*+", t[0]) != null and (t.len == 1 or t[1] == ' ' or t[1] == '\t')) return .{ "•", if (t.len > 2) t[2..] else "" };
-    var n: usize = 0;
-    while (n < t.len and n < 9 and std.ascii.isDigit(t[n])) n += 1;
-    if (n > 0 and n + 1 < t.len and (t[n] == '.' or t[n] == ')') and t[n + 1] == ' ') return .{ t[0 .. n + 1], t[n + 2 ..] };
-    return null;
-}
-
-fn isRule(t: []const u8) bool {
-    if (t.len < 3 or std.mem.findScalar(u8, "-*_", t[0]) == null) return false;
-    var n: usize = 0;
-    for (t) |c| if (c == t[0]) {
-        n += 1;
-    } else if (c != ' ') return false;
-    return n >= 3;
-}
-
-/// `| --- | :---: |`
-fn isDivider(t: []const u8) bool {
-    if (std.mem.findScalar(u8, t, '-') == null or std.mem.findScalar(u8, t, '|') == null) return false;
-    return std.mem.findNone(u8, t, "|-: \t") == null;
-}
-
-fn columns(al: Allocator, line: []const u8) ![]const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    var t = trimmed(line);
-    if (t.len > 0 and t[0] == '|') t = t[1..];
-    if (t.len > 0 and t[t.len - 1] == '|' and (t.len < 2 or t[t.len - 2] != '\\')) t = t[0 .. t.len - 1];
-    var from: usize = 0;
-    var code = false;
-    for (t, 0..) |c, i| {
-        if (c == '`') code = !code;
-        if (c == '|' and !code and (i == 0 or t[i - 1] != '\\')) {
-            try out.append(al, trimmed(t[from..i]));
-            from = i + 1;
-        }
-    }
-    try out.append(al, trimmed(t[from..]));
-    return out.items;
-}
-
-pub fn markdown(al: Allocator, src: []const u8) Allocator.Error![]const Block {
-    var out: Blocks = .empty;
-    var lines: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, src, '\n');
-    while (it.next()) |l| try lines.append(al, std.mem.trimEnd(u8, l, "\r"));
-    // The paragraph being collected, and how it will be shown.
-    var para: std.ArrayList(u8) = .empty;
-    var shape: Block = .{};
-    var gap = true;
-    var i: usize = 0;
-    const flush = struct {
-        fn flush(a: Allocator, o: *Blocks, p: *std.ArrayList(u8), b: *Block) !void {
-            defer b.* = .{ .indent = b.indent };
-            if (p.items.len == 0) return;
-            try inlineInto(a, o, b.*, try p.toOwnedSlice(a));
-        }
-    }.flush;
-    // Settings at the top of a page are not part of it.
-    if (lines.items.len > 2 and std.mem.eql(u8, trimmed(lines.items[0]), "---")) for (lines.items[1..], 1..) |l, n| {
-        if (std.mem.eql(u8, trimmed(l), "---")) {
-            i = n + 1;
-            break;
-        }
-        if (n > 60 or std.mem.findScalar(u8, l, ':') == null and trimmed(l).len > 0 and l[0] != ' ' and l[0] != '-') break;
-    };
-    while (i < lines.items.len) : (i += 1) {
-        var l = lines.items[i];
-        var t = trimmed(l);
-        var quote: u8 = 0;
-        while (t.len > 0 and t[0] == '>') {
-            quote += 1;
-            t = trimmed(t[1..]);
-            l = t;
-        }
-        if (quote != shape.quote and (quote > 0 or t.len == 0)) try flush(al, &out, &para, &shape);
-        if (t.len == 0) {
-            try flush(al, &out, &para, &shape);
-            gap = true;
-            continue;
-        }
-        const pad = std.mem.findNone(u8, l, " \t") orelse 0;
-        if (std.mem.startsWith(u8, t, "```") or std.mem.startsWith(u8, t, "~~~")) {
-            try flush(al, &out, &para, &shape);
-            const fence = t[0..3];
-            const lang = trimmed(std.mem.trimStart(u8, t, fence[0..1]));
-            var code: std.ArrayList(u8) = .empty;
-            i += 1;
-            while (i < lines.items.len and !std.mem.startsWith(u8, trimmed(lines.items[i]), fence)) : (i += 1) {
-                const c = lines.items[i];
-                const own = std.mem.findNone(u8, c, " \t") orelse c.len;
-                if (code.items.len > 0) try code.append(al, '\n');
-                try code.appendSlice(al, c[@min(own, pad)..]);
-            }
-            try out.append(al, .{ .kind = .code, .text = code.items, .lang = lang[0 .. std.mem.findAny(u8, lang, " ,{") orelse lang.len], .indent = if (pad >= 2) shape.indent else 0, .quote = quote });
-            gap = false;
-            continue;
-        }
-        if (t[0] == '#') {
-            const n = std.mem.findNone(u8, t, "#") orelse t.len;
-            if (n <= 6 and n < t.len and t[n] == ' ') {
-                try flush(al, &out, &para, &shape);
-                shape.indent = 0;
-                try inlineInto(al, &out, .{ .kind = .heading, .level = @intCast(n), .quote = quote }, trimmed(std.mem.trimEnd(u8, t[n..], "# ")));
-                continue;
-            }
-        }
-        if (para.items.len > 0 and shape.marker.len == 0 and quote == 0 and (std.mem.findNone(u8, t, "=") == null or (t.len >= 2 and std.mem.findNone(u8, t, "-") == null))) {
-            // The line under a heading.
-            shape = .{ .kind = .heading, .level = if (t[0] == '=') 1 else 2 };
-            try flush(al, &out, &para, &shape);
-            continue;
-        }
-        if (isRule(t)) {
-            try flush(al, &out, &para, &shape);
-            shape.indent = 0;
-            try out.append(al, .{ .kind = .rule });
-            continue;
-        }
-        if (std.mem.findScalar(u8, t, '|') != null and i + 1 < lines.items.len and isDivider(trimmed(std.mem.trimStart(u8, trimmed(lines.items[i + 1]), ">")))) {
-            try flush(al, &out, &para, &shape);
-            const marks = try columns(al, std.mem.trimStart(u8, trimmed(lines.items[i + 1]), "> "));
-            const aligns = try al.alloc(Align, marks.len);
-            for (marks, aligns) |m, *q| q.* = if (m.len == 0) .left else if (m[m.len - 1] != ':') .left else if (m[0] == ':') .center else .right;
-            var rows: std.ArrayList(TableRow) = .empty;
-            var head = true;
-            while (i < lines.items.len) : (i += 1) {
-                const r = std.mem.trimStart(u8, trimmed(lines.items[i]), "> ");
-                if (r.len == 0 or std.mem.findScalar(u8, r, '|') == null) break;
-                const texts = try columns(al, r);
-                const cells = try al.alloc([]const Span, marks.len);
-                for (cells, 0..) |*c, n| c.* = if (n < texts.len) try inlineOf(al, texts[n]) else &.{};
-                try rows.append(al, .{ .cells = cells, .head = head });
-                if (head) i += 1;
-                head = false;
-            }
-            i -= 1;
-            try out.append(al, .{ .kind = .table, .rows = rows.items, .aligns = aligns, .quote = quote });
-            gap = false;
-            continue;
-        }
-        if (para.items.len == 0 and t[0] == '<' and t.len > 1 and (std.ascii.isAlphabetic(t[1]) or t[1] == '/' or t[1] == '!') and !std.mem.startsWith(u8, t, "<http") and !std.mem.startsWith(u8, t, "<mailto:")) {
-            // HTML goes on to the next empty line.
-            var code: std.ArrayList(u8) = .empty;
-            const comment = std.mem.startsWith(u8, t, "<!--");
-            while (i < lines.items.len) : (i += 1) {
-                const h = lines.items[i];
-                if (!comment and trimmed(h).len == 0) break;
-                try code.appendSlice(al, h);
-                try code.append(al, '\n');
-                if (comment and std.mem.find(u8, h, "-->") != null) break;
-            }
-            try out.appendSlice(al, try html(al, code.items));
-            gap = true;
-            continue;
-        }
-        if (itemOf(t)) |m| if (para.items.len == 0 or shape.marker.len > 0 or gap) {
-            try flush(al, &out, &para, &shape);
-            // Two or four spaces for each level; follow what the list does.
-            var level: u8 = @intCast(@min(1 + (pad + 1) / 2, 8));
-            if (out.items.len > 0) {
-                const last = out.items[out.items.len - 1];
-                if (last.indent > 0) level = @min(level, last.indent + 1) else level = 1;
-            } else level = 1;
-            shape = .{ .indent = level, .marker = m[0], .tight = !gap or (out.items.len > 0 and out.items[out.items.len - 1].marker.len > 0), .quote = quote };
-            var rest = m[1];
-            if (std.mem.startsWith(u8, rest, "[ ] ")) {
-                shape.marker = "☐";
-                rest = rest[4..];
-            } else if (std.ascii.startsWithIgnoreCase(rest, "[x] ")) {
-                shape.marker = "☑";
-                rest = rest[4..];
-            }
-            try para.appendSlice(al, trimmed(rest));
-            gap = false;
-            continue;
-        };
-        if (para.items.len == 0 and pad >= 4 and gap and shape.indent == 0) {
-            var code: std.ArrayList(u8) = .empty;
-            while (i < lines.items.len) : (i += 1) {
-                const c = lines.items[i];
-                if (trimmed(c).len > 0 and !std.mem.startsWith(u8, c, "    ") and c[0] != '\t') break;
-                if (code.items.len > 0) try code.append(al, '\n');
-                try code.appendSlice(al, if (std.mem.startsWith(u8, c, "    ")) c[4..] else std.mem.trimStart(u8, c, "\t"));
-            }
-            i -= 1;
-            try out.append(al, .{ .kind = .code, .text = std.mem.trimEnd(u8, code.items, "\n "), .quote = quote });
-            gap = true;
-            continue;
-        }
-        if (para.items.len > 0) {
-            try para.append(al, if (std.mem.endsWith(u8, lines.items[i - 1], "  ") or std.mem.endsWith(u8, para.items, "\\")) '\n' else ' ');
-        } else if (gap and pad < 2) shape.indent = 0;
-        shape.quote = quote;
-        gap = false;
-        try para.appendSlice(al, t);
-    }
-    try flush(al, &out, &para, &shape);
-    return out.items;
-}
-
-/// Add a paragraph; pictures in it become blocks of their own.
-fn inlineInto(al: Allocator, out: *Blocks, b: Block, s: []const u8) !void {
-    var r: Inline = .{ .al = al };
-    try r.read(s, .{}, "");
-    if (r.spans.items.len > 0 or b.marker.len > 0) {
-        var x = b;
-        x.spans = r.spans.items;
-        try out.append(al, x);
-    }
-    try out.appendSlice(al, r.images.items);
-}
-fn inlineOf(al: Allocator, s: []const u8) ![]const Span {
-    var r: Inline = .{ .al = al };
-    try r.read(s, .{}, "");
-    return r.spans.items;
-}
-
-fn local(src: []const u8) bool {
-    return std.mem.find(u8, src, "://") == null and !std.mem.startsWith(u8, src, "data:") and !std.mem.startsWith(u8, src, "//");
-}
-
-const Inline = struct {
-    al: Allocator,
-    spans: Spans = .empty,
-    images: Blocks = .empty,
-    depth: u8 = 0,
-
-    fn add(r: *Inline, s: []const u8, m: Mark, href: []const u8) !void {
-        if (s.len == 0) return;
-        try r.spans.append(r.al, .{ .text = s, .mark = m, .href = href });
-    }
-
-    fn read(r: *Inline, s: []const u8, mark0: Mark, href: []const u8) Allocator.Error!void {
-        var m = mark0;
-        r.depth += 1;
-        defer r.depth -= 1;
-        if (r.depth > 8) return r.add(s, m, href);
-        var from: usize = 0;
-        var i: usize = 0;
-        while (i < s.len) {
-            const c = s[i];
-            switch (c) {
-                '\\' => if (i + 1 < s.len and std.ascii.isPrint(s[i + 1]) and !std.ascii.isAlphanumeric(s[i + 1]) and s[i + 1] != ' ') {
-                    try r.add(s[from..i], m, href);
-                    from = i + 1;
-                    i += 2;
-                    continue;
-                },
-                '`' => {
-                    const n = (std.mem.findNonePos(u8, s, i, "`") orelse s.len) - i;
-                    if (std.mem.findPos(u8, s, i + n, s[i .. i + n])) |end| {
-                        try r.add(s[from..i], m, href);
-                        var q = m;
-                        q.code = true;
-                        const code = s[i + n .. end];
-                        try r.add(if (code.len > 2 and n > 1) std.mem.trim(u8, code, " ") else code, q, href);
-                        i = end + n;
-                        from = i;
-                        continue;
-                    }
-                },
-                '*', '_', '~' => {
-                    const two = i + 1 < s.len and s[i + 1] == c;
-                    const before = i > 0 and std.ascii.isAlphanumeric(s[i - 1]);
-                    const n: usize = if (two) 2 else 1;
-                    const after = i + n < s.len and s[i + n] != ' ';
-                    const inside = c == '_' and before and i + n < s.len and std.ascii.isAlphanumeric(s[i + n]);
-                    const on = if (c == '~') m.strike else if (two) m.bold else m.italic;
-                    // A closing mark has to exist, or it is only a character.
-                    const closes = on or (after and std.mem.findPos(u8, s, i + n, s[i .. i + n]) != null);
-                    if (!inside and closes and (c != '~' or two)) {
-                        try r.add(s[from..i], m, href);
-                        if (c == '~') m.strike = !m.strike else if (two) m.bold = !m.bold else m.italic = !m.italic;
-                        i += n;
-                        from = i;
-                        continue;
-                    }
-                },
-                '!', '[' => {
-                    const image = c == '!';
-                    if (!image or (i + 1 < s.len and s[i + 1] == '[')) {
-                        const start = i + 1 + @as(usize, @intFromBool(image));
-                        if (matching(s, start)) |mid| {
-                            var end = mid + 1;
-                            var to: []const u8 = "";
-                            if (end < s.len and s[end] == '(') {
-                                if (std.mem.findScalarPos(u8, s, end, ')')) |e| {
-                                    to = std.mem.trim(u8, s[end + 1 .. e], " <>");
-                                    if (std.mem.findAny(u8, to, " \t")) |sp| to = to[0..sp];
-                                    end = e + 1;
-                                }
-                            } else if (end < s.len and s[end] == '[') {
-                                if (std.mem.findScalarPos(u8, s, end, ']')) |e| end = e + 1;
-                            }
-                            if (end > mid + 1) {
-                                try r.add(s[from..i], m, href);
-                                if (image) try r.picture(to, s[start..mid], m, href, 0) else try r.read(s[start..mid], m, if (to.len > 0) to else href);
-                                i = end;
-                                from = i;
-                                continue;
-                            }
-                        }
-                    }
-                },
-                '<' => if (std.mem.findScalarPos(u8, s, i, '>')) |end| {
-                    const tag = s[i + 1 .. end];
-                    if (tag.len > 0 and (std.ascii.isAlphabetic(tag[0]) or tag[0] == '/' or tag[0] == '!')) {
-                        try r.add(s[from..i], m, href);
-                        const name = nameOf(tag);
-                        const on = tag[0] != '/';
-                        if (std.mem.startsWith(u8, tag, "http") or std.mem.startsWith(u8, tag, "mailto:")) {
-                            try r.add(tag, m, tag);
-                        } else if (eq(name, "br")) {
-                            try r.add("\n", m, href);
-                        } else if (eq(name, "img")) {
-                            try r.picture(attrOf(tag, "src") orelse "", attrOf(tag, "alt") orelse "", m, href, widthOf(tag));
-                        } else if (eq(name, "b") or eq(name, "strong")) {
-                            m.bold = on;
-                        } else if (eq(name, "i") or eq(name, "em")) {
-                            m.italic = on;
-                        } else if (eq(name, "code") or eq(name, "kbd") or eq(name, "samp")) {
-                            m.code = on;
-                        } else if (eq(name, "del") or eq(name, "s")) {
-                            m.strike = on;
-                        }
-                        i = end + 1;
-                        from = i;
-                        continue;
-                    }
-                },
-                '&' => if (entity(s[i..])) |e| {
-                    try r.add(s[from..i], m, href);
-                    var tmp: [4]u8 = undefined;
-                    const n = std.unicode.utf8Encode(e[0], &tmp) catch 0;
-                    try r.add(try r.al.dupe(u8, tmp[0..n]), m, href);
-                    i += e[1];
-                    from = i;
-                    continue;
-                },
-                'h' => if (href.len == 0 and !m.code and (i == 0 or !std.ascii.isAlphanumeric(s[i - 1])) and (std.mem.startsWith(u8, s[i..], "https://") or std.mem.startsWith(u8, s[i..], "http://"))) {
-                    var end = std.mem.findAnyPos(u8, s, i, " \n\t<>)\"") orelse s.len;
-                    while (end > i and std.mem.findScalar(u8, ".,;:!?*_", s[end - 1]) != null) end -= 1;
-                    try r.add(s[from..i], m, href);
-                    try r.add(s[i..end], m, s[i..end]);
-                    i = end;
-                    from = i;
-                    continue;
-                },
-                else => {},
-            }
-            i += 1;
-        }
-        try r.add(s[from..], m, href);
-    }
-
-    fn picture(r: *Inline, src: []const u8, alt: []const u8, m: Mark, href: []const u8, width: f32) !void {
-        if (src.len > 0 and local(src) and pictures.kindOf(src[0 .. std.mem.findAny(u8, src, "?#") orelse src.len]) != null)
-            return r.images.append(r.al, .{ .kind = .image, .text = src, .lang = alt, .width = width });
-        // Nothing is fetched from the network; its description stands in.
-        var q = m;
-        q.code = true;
-        try r.add(if (alt.len > 0) alt else std.fs.path.basename(src), q, if (href.len > 0) href else src);
-        try r.add(" ", m, "");
-    }
-
-    /// The bracket that closes what was opened before `from`.
-    fn matching(s: []const u8, from: usize) ?usize {
-        var depth: usize = 0;
-        for (s[from..], from..) |c, i| switch (c) {
-            '[' => depth += 1,
-            ']' => {
-                if (depth == 0) return i;
-                depth -= 1;
-            },
-            else => {},
-        };
-        return null;
-    }
-};
 
 // ---- HTML ------------------------------------------------------------------
 
 fn eq(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(a, b);
 }
-fn nameOf(tag: []const u8) []const u8 {
+pub fn nameOf(tag: []const u8) []const u8 {
     const t = std.mem.trimStart(u8, tag, "/");
     return t[0 .. std.mem.findAny(u8, t, " \t\r\n/>") orelse t.len];
 }
-fn attrOf(tag: []const u8, name: []const u8) ?[]const u8 {
+pub fn attrOf(tag: []const u8, name: []const u8) ?[]const u8 {
     var i: usize = 0;
     while (std.ascii.findIgnoreCasePos(tag, i, name)) |at| {
         i = at + name.len;
@@ -465,7 +119,7 @@ fn attrOf(tag: []const u8, name: []const u8) ?[]const u8 {
     }
     return null;
 }
-fn widthOf(tag: []const u8) f32 {
+pub fn widthOf(tag: []const u8) f32 {
     const w = attrOf(tag, "width") orelse return 0;
     if (std.mem.endsWith(u8, w, "%")) return 0;
     const digits = w[0 .. std.mem.findNone(u8, w, "0123456789.") orelse w.len];
@@ -474,12 +128,12 @@ fn widthOf(tag: []const u8) f32 {
 }
 
 /// The character an entity stands for, and its length.
-fn entity(s: []const u8) ?struct { u21, usize } {
+pub fn entity(s: []const u8) ?struct { u21, usize } {
     const end = std.mem.findScalar(u8, s[0..@min(s.len, 12)], ';') orelse return null;
     const n = s[1..end];
     if (n.len > 1 and n[0] == '#') {
         const cp = if (n[1] == 'x' or n[1] == 'X') std.fmt.parseInt(u21, n[2..], 16) catch return null else std.fmt.parseInt(u21, n[1..], 10) catch return null;
-        return if (std.unicode.utf8ValidCodepoint(cp) and cp >= ' ') .{ cp, end + 1 } else null;
+        return .{ if (!std.unicode.utf8ValidCodepoint(cp) or cp == 0) 0xfffd else if (cp < ' ') ' ' else cp, end + 1 };
     }
     const known = [_]struct { []const u8, u21 }{
         .{ "amp", '&' }, .{ "lt", '<' }, .{ "gt", '>' }, .{ "quot", '"' }, .{ "apos", '\'' }, .{ "nbsp", ' ' },
@@ -509,6 +163,11 @@ fn entity(s: []const u8) ?struct { u21, usize } {
         .{ "raquo", '»' },
     };
     for (known) |k| if (std.mem.eql(u8, k[0], n)) return .{ k[1], end + 1 };
+    // The letters and signs of western Europe have their names in order.
+    const latin = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml";
+    var it = std.mem.splitScalar(u8, latin, ' ');
+    var cp: u21 = 0xa0;
+    while (it.next()) |x| : (cp += 1) if (std.mem.eql(u8, x, n)) return .{ cp, end + 1 };
     return null;
 }
 
@@ -545,6 +204,9 @@ const Reader = struct {
     lead: usize = 0,
     in_head: bool = false,
     small: u16 = 0,
+    marked: u16 = 0,
+    raised: u16 = 0,
+    lowered: u16 = 0,
     /// Rows that a cell above still covers, for each column.
     covered: [64]u16 = @splat(0),
     /// Columns that the open cell covers besides its own.
@@ -552,7 +214,7 @@ const Reader = struct {
     any_cell: bool = false,
 
     fn mark(r: *const Reader) Mark {
-        return .{ .bold = r.bold > 0, .italic = r.italic > 0, .code = r.code > 0, .strike = r.strike > 0, .small = r.small > 0 };
+        return .{ .bold = r.bold > 0, .italic = r.italic > 0, .code = r.code > 0, .strike = r.strike > 0, .small = r.small > 0, .marked = r.marked > 0, .raised = r.raised > 0, .lowered = r.lowered > 0 };
     }
     fn endRun(r: *Reader) !void {
         if (r.word.items.len == 0) return;
@@ -685,7 +347,7 @@ const Reader = struct {
     fn tagged(r: *Reader, tag: []const u8) !void {
         const name = nameOf(tag);
         const on = tag[0] != '/';
-        const count: ?*u16 = if (eq(name, "b") or eq(name, "strong") or eq(name, "summary") or eq(name, "dt")) &r.bold else if (eq(name, "i") or eq(name, "em") or eq(name, "cite")) &r.italic else if (eq(name, "code") or eq(name, "kbd") or eq(name, "samp") or eq(name, "tt")) &r.code else if (eq(name, "small")) &r.small else if (eq(name, "s") or eq(name, "del") or eq(name, "strike")) &r.strike else null;
+        const count: ?*u16 = if (eq(name, "b") or eq(name, "strong") or eq(name, "summary") or eq(name, "dt")) &r.bold else if (eq(name, "i") or eq(name, "em") or eq(name, "cite")) &r.italic else if (eq(name, "code") or eq(name, "kbd") or eq(name, "samp") or eq(name, "tt")) &r.code else if (eq(name, "small")) &r.small else if (eq(name, "s") or eq(name, "del") or eq(name, "strike")) &r.strike else if (eq(name, "mark")) &r.marked else if (eq(name, "sup")) &r.raised else if (eq(name, "sub")) &r.lowered else null;
         if (count) |c| {
             try r.endRun();
             c.* = if (on) c.* + 1 else c.* -| 1;
@@ -694,7 +356,7 @@ const Reader = struct {
         }
         if (eq(name, "a")) {
             try r.endRun();
-            r.href = if (on) attrOf(tag, "href") orelse "" else "";
+            r.href = if (on) try unescape(r.al, attrOf(tag, "href") orelse "") else "";
         } else if (eq(name, "br")) {
             if (r.pre > 0) try r.pre_text.append(r.al, '\n') else if (r.in_cell) try r.word.append(r.al, ' ') else try r.word.append(r.al, '\n');
         } else if (eq(name, "img")) {
@@ -739,7 +401,7 @@ const Reader = struct {
             if (!r.in_cell) try r.out.append(r.al, .{ .kind = .rule });
         } else if (eq(name, "ul") or eq(name, "ol")) {
             try r.end();
-            if (on) try r.lists.append(r.al, if (eq(name, "ol")) 1 else null) else _ = r.lists.pop();
+            if (on) try r.lists.append(r.al, if (eq(name, "ol")) std.fmt.parseInt(usize, attrOf(tag, "start") orelse "1", 10) catch 1 else null) else _ = r.lists.pop();
         } else if (eq(name, "li")) {
             try r.end();
             if (on) {
@@ -747,7 +409,7 @@ const Reader = struct {
                 if (r.lists.items.len == 0) try r.lists.append(r.al, null);
                 if (r.lists.items[r.lists.items.len - 1]) |*n| {
                     r.marker = try std.fmt.allocPrint(r.al, "{d}.", .{n.*});
-                    n.* += 1;
+                    n.* +|= 1;
                 }
             }
         } else if (eq(name, "blockquote")) {
@@ -855,19 +517,6 @@ fn isNumber(s: []const u8) bool {
     return digits;
 }
 
-/// The language that a fence names.
-fn langOf(name: []const u8) *const syntax.Lang {
-    const Short = struct { []const u8, []const u8 };
-    const short = [_]Short{ .{ "python", "py" }, .{ "javascript", "js" }, .{ "typescript", "ts" }, .{ "rust", "rs" }, .{ "bash", "sh" }, .{ "shell", "sh" }, .{ "console", "sh" }, .{ "fish", "sh" }, .{ "c++", "cpp" }, .{ "golang", "go" }, .{ "markdown", "md" }, .{ "yml", "yaml" } };
-    var ending = name;
-    for (short) |x| if (eq(x[0], name)) {
-        ending = x[1];
-    };
-    var tmp: [40]u8 = undefined;
-    const s = std.fmt.bufPrint(&tmp, "x.{s}", .{ending}) catch return &syntax.Lang.plain;
-    return syntax.detect(s, "");
-}
-
 // ---- in cells, for notebooks -----------------------------------------------
 
 /// One row of cells.
@@ -877,6 +526,8 @@ pub const Row = struct {
     indent: i32 = 0,
     marker: []const u8 = "",
     quote: u8 = 0,
+    alert: Alert = .none,
+    title: bool = false,
     // A line of code.
     text: []const u8 = "",
     lang: *const syntax.Lang = &syntax.Lang.plain,
@@ -905,7 +556,7 @@ pub fn lay(al: Allocator, blocks: []const Block, cols: i32) Allocator.Error![]co
             .rule => try out.append(al, .{ .kind = .rule }),
             .image => try out.append(al, .{ .spans = try al.dupe(Span, &.{.{ .text = if (b.lang.len > 0) b.lang else std.fs.path.basename(b.text), .mark = .{ .italic = true } }}) }),
             .code => {
-                const lang = langOf(b.lang);
+                const lang = syntax.byName(b.lang);
                 var state: syntax.State = .{};
                 var it = std.mem.splitScalar(u8, b.text, '\n');
                 while (it.next()) |l| {
@@ -918,7 +569,7 @@ pub fn lay(al: Allocator, blocks: []const Block, cols: i32) Allocator.Error![]co
             },
             .table => try layTable(al, &out, b, cols),
             .text, .heading => {
-                var row: Row = .{ .kind = if (b.kind == .heading) .heading else .text, .indent = indent, .marker = b.marker, .quote = b.quote };
+                var row: Row = .{ .kind = if (b.kind == .heading) .heading else .text, .indent = indent, .marker = b.marker, .quote = b.quote, .alert = b.alert, .title = b.title };
                 var line: Spans = .empty;
                 var used: i32 = 0;
                 const room = @max(cols - indent, 8);
@@ -1054,7 +705,7 @@ pub fn drawRow(a: *App, r: Row, b: Box, left: usize) void {
     const f = a.th;
     var x = b.x + r.indent;
     const end = b.x + b.w;
-    for (0..r.quote) |q| _ = a.put(b.x + @as(i32, @intCast(q)) * 2, b.y, 1, f.faint, "│");
+    for (0..r.quote) |q| _ = a.put(b.x + @as(i32, @intCast(q)) * 2, b.y, 1, if (r.alert == .none or q + 1 < r.quote) f.faint else Layout.tintOf(f, r.alert), "│");
     if (r.marker.len > 0) _ = a.put(x - term.width(r.marker) - 1, b.y, 4, f.accent, r.marker);
     switch (r.kind) {
         .rule => {
@@ -1131,8 +782,8 @@ pub fn drawRow(a: *App, r: Row, b: Box, left: usize) void {
         },
         .text, .heading => for (r.spans) |s| {
             if (x >= end) break;
-            const ink = if (s.href.len > 0) f.accent else if (s.mark.code) f.kinds[@backingInt(syntax.Kind.string)] else if (r.kind == .heading) f.kinds[@backingInt(syntax.Kind.heading)] else if (r.quote > 0 or s.mark.small) f.dim else f.fg;
-            x += a.write(x, b.y, end - x, .{ .fg = ink, .bold = s.mark.bold or r.kind == .heading, .italic = s.mark.italic, .strike = s.mark.strike, .underline = s.href.len > 0 }, s.text);
+            const ink = if (s.href.len > 0) f.accent else if (s.mark.code) f.kinds[@backingInt(syntax.Kind.string)] else if (r.kind == .heading) f.kinds[@backingInt(syntax.Kind.heading)] else if (r.title) Layout.tintOf(f, r.alert) else if (r.quote > 0 and r.alert == .none or s.mark.small) f.dim else f.fg;
+            x += a.write(x, b.y, end - x, .{ .fg = ink, .bg = if (s.mark.marked) f.bg.mix(f.kinds[@backingInt(syntax.Kind.type)], 0.35) else null, .bold = s.mark.bold or r.kind == .heading, .italic = s.mark.italic, .strike = s.mark.strike, .underline = s.href.len > 0 }, s.text);
         },
     }
 }
@@ -1160,6 +811,9 @@ pub const State = struct {
     anchors: []const Anchor = &.{},
     height: f32 = 0,
     seen: f32 = 1,
+    /// The PDF file that was drawn here last, and how large.
+    of: u64 = 0,
+    scale: f32 = 0,
 
     pub fn deinit(s: *State) void {
         s.arena.deinit();
@@ -1187,6 +841,8 @@ const Layout = struct {
     x: f32,
     w: f32,
     y: f32,
+    /// The end of the block before.
+    bottom: f32 = 0,
 
     fn add(l: *Layout, p: Piece) !void {
         try l.out.append(l.al, p);
@@ -1197,6 +853,21 @@ const Layout = struct {
 
     fn faceOf(m: Mark, strong: bool) gui.FaceName {
         return if (m.code) .code else if (m.bold or strong) .bold else if (m.italic) .slant else .ui;
+    }
+
+    fn tintOf(f: @import("theme.zig").Theme, x: Alert) Color {
+        return switch (x) {
+            .none => f.bg.mix(f.fg, 0.25),
+            .note => f.accent,
+            .tip => f.kinds[@backingInt(syntax.Kind.string)],
+            .important => f.kinds[@backingInt(syntax.Kind.keyword)],
+            .warning => f.kinds[@backingInt(syntax.Kind.type)],
+            .caution => f.failure,
+        };
+    }
+
+    fn sizeIn(m: Mark, size: f32) f32 {
+        return if (m.raised or m.lowered) size * 0.72 else if (m.code) size * 0.9 else size;
     }
 
     /// Wrap spans into `r`'s width from its top. Returns the height used.
@@ -1227,10 +898,11 @@ const Layout = struct {
                     const box: Rect = .{ .x = at.x + dx + bs[i].x, .y = at.y + y0, .w = w, .h = h };
                     const th = q.a.th;
                     const link = s.href.len > 0;
+                    if (s.mark.marked) try q.shape(.{ .x = box.x - 1, .y = box.y + h * 0.13, .w = w + 2, .h = h * 0.74 }, sz * 0.15, th.bg.mix(th.kinds[@backingInt(syntax.Kind.type)], 0.35));
                     if (s.mark.code) try q.shape(.{ .x = box.x, .y = box.y + h * 0.13, .w = w, .h = h * 0.74 }, sz * 0.25, th.bg.mix(th.fg, 0.1));
                     const inset: f32 = if (s.mark.code) sz * 0.28 else 0;
                     const ink = if (link) th.accent else if (s.mark.code) th.fg.mix(th.kinds[@backingInt(syntax.Kind.string)], 0.6) else c;
-                    try q.add(.{ .r = .{ .x = box.x + inset, .y = box.y, .w = w + 4, .h = h }, .what = .{ .text = .{ .face = faceOf(s.mark, st), .size = if (s.mark.code) sz * 0.9 else sz, .color = ink, .s = text, .strike = s.mark.strike } } });
+                    try q.add(.{ .r = .{ .x = box.x + inset, .y = box.y + if (s.mark.raised) -h * 0.17 else if (s.mark.lowered) h * 0.13 else @as(f32, 0), .w = w + 4, .h = h }, .what = .{ .text = .{ .face = faceOf(s.mark, st), .size = sizeIn(s.mark, sz), .color = ink, .s = text, .strike = s.mark.strike } } });
                     if (link) {
                         try q.add(.{ .r = box, .what = .{ .link = s.href } });
                     }
@@ -1240,7 +912,7 @@ const Layout = struct {
         };
         for (spans, 0..) |s, n| {
             const face = faceOf(s.mark, strong);
-            const sz = if (s.mark.code) size * 0.9 else size;
+            const sz = sizeIn(s.mark, size);
             const pad: f32 = if (s.mark.code) size * 0.56 else 0;
             var i: usize = 0;
             while (i < s.text.len) {
@@ -1292,7 +964,7 @@ const Layout = struct {
         const size = l.size * 0.92;
         const lh = @round(size * 1.5);
         const pad = l.size * 0.8;
-        const lang = langOf(b.lang);
+        const lang = syntax.byName(b.lang);
         var n: f32 = 0;
         var it = std.mem.splitScalar(u8, b.text, '\n');
         while (it.next()) |_| n += 1;
@@ -1407,7 +1079,9 @@ const Layout = struct {
 
     fn block(l: *Layout, b: Block, first: bool) !void {
         const f = l.a.th;
-        const s = l.size;
+        const s = if (b.small) @round(l.size * 0.9) else l.size;
+        const tint = tintOf(f, b.alert);
+        if (b.anchor.len > 0) try l.anchors.append(l.al, .{ .name = b.anchor, .y = l.y });
         const quote = @as(f32, @floatFromInt(b.quote)) * s * 1.3;
         const dent = @as(f32, @floatFromInt(b.indent)) * s * 1.7;
         const x = l.x + quote + dent;
@@ -1415,6 +1089,7 @@ const Layout = struct {
         if (!first) l.y += if (b.tight) s * 0.2 else if (b.kind == .heading) s * 1.5 else s * 0.9;
         l.y = @round(l.y);
         const top = l.y;
+        defer l.bottom = l.y;
         switch (b.kind) {
             .rule => {
                 l.y += s * 0.4;
@@ -1454,10 +1129,14 @@ const Layout = struct {
                     const mw = l.a.g.width(.ui, s, b.marker);
                     try l.add(.{ .r = .{ .x = x - mw - s * 0.45, .y = l.y, .w = mw + 4, .h = lh }, .what = .{ .text = .{ .face = .ui, .size = s, .color = f.fg.mix(f.bg, 0.35), .s = b.marker } } });
                 }
-                l.y += @max(try l.flow(b.spans, .{ .x = x, .y = l.y, .w = w, .h = 0 }, s, lh, if (b.center) .center else .left, false, if (b.quote > 0) f.dim else f.fg, true), if (b.marker.len > 0) lh else 0);
+                l.y += @max(try l.flow(b.spans, .{ .x = x, .y = l.y, .w = w, .h = 0 }, s, lh, if (b.center) .center else .left, false, if (b.title) tint else if (b.quote > 0 and b.alert == .none) f.dim else f.fg, true), if (b.marker.len > 0) lh else 0);
             },
         }
-        for (0..b.quote) |q| try l.shape(.{ .x = l.x + @as(f32, @floatFromInt(q)) * s * 1.3, .y = top, .w = @max(@round(s * 0.18), 2), .h = l.y - top }, 1, f.bg.mix(f.fg, 0.25));
+        for (0..b.quote) |q| {
+            // The bar has no holes between what is in the same quote.
+            const from = if (q < b.joined) l.bottom else top;
+            try l.shape(.{ .x = l.x + @as(f32, @floatFromInt(b.outer)) * s * 1.7 + @as(f32, @floatFromInt(q)) * s * 1.3, .y = from, .w = @max(@round(s * 0.18), 2), .h = l.y - from }, 1, if (q + 1 == b.quote) tint else f.bg.mix(f.fg, 0.25));
+        }
     }
 };
 
@@ -1499,7 +1178,7 @@ pub fn embedded(al: Allocator, name: []const u8) ?pictures.Source {
 }
 
 fn build(a: *App, d: *Doc, body: Rect) !void {
-    const st = &a.page;
+    const st = &a.p.page;
     const f = a.th;
     const size = @round(window.textSize(a) * 1.12);
     var h: std.hash.Wyhash = .init(d.uid);
@@ -1518,7 +1197,7 @@ fn build(a: *App, d: *Doc, body: Rect) !void {
     var l: Layout = .{ .a = a, .al = al, .dir = std.fs.path.dirname(d.path orelse a.root) orelse a.root, .size = size, .w = col, .x = @round(body.x + (body.w - col) / 2), .y = size * 1.6 };
     if (kind == .picture) {
         const k = pictures.kindOf(d.name()).?;
-        const bytes = if (d.binary) d.data else text;
+        const bytes = if (d.buf.len() > text.len) d.buf.read(0, try al.alloc(u8, @min(d.buf.len(), 48 << 20))) else text;
         l.y = 0;
         const src: pictures.Source = .of(k, bytes);
         if (a.pics.get(src)) |s| {
@@ -1581,13 +1260,15 @@ fn board(l: *Layout, r: Rect) !void {
 
 pub fn draw(a: *App, d: *Doc, b: Box) void {
     a.hit(b, .{ .page = .nothing });
+    a.p.page.of = if (d.is_pdf) a.p.page.of else 0;
     if (!a.g.ready(a)) {
         _ = a.put(b.x + 2, b.y + 1, b.w - 4, a.th.dim, "Previews need a terminal that shows images. Escape shows the text.");
         return;
     }
+    if (d.is_pdf) return pdf.draw(a, d, b);
     const body = a.px(b);
     build(a, d, body) catch return;
-    const st = &a.page;
+    const st = &a.p.page;
     st.seen = body.h;
     const most = @max(st.height - body.h, 0);
     d.view_top = @min(d.view_top, @as(usize, @intFromFloat(most)));
@@ -1623,24 +1304,29 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
     a.g.clip = gui.everywhere;
 }
 
-pub const Act = union(enum) { link: usize, nothing };
+pub const Act = union(enum) { link: usize, zoom_in, zoom_out, zoom_reset, fit, nothing };
 
-pub fn wheel(a: *App, d: *Doc, up: bool, fast: bool) void {
+pub fn wheel(a: *App, d: *Doc, up: bool, m: term.Mods) void {
+    if (d.is_pdf) return pdf.wheel(a, d, up, m);
+    slide(a, d, up, m.alt);
+}
+pub fn slide(a: *App, d: *Doc, up: bool, fast: bool) void {
     const n: usize = @intFromFloat(window.textSize(a) * @as(f32, if (fast) 30 else 4));
     if (up) d.view_top -|= n else d.view_top += n;
 }
 
 pub fn press(a: *App, d: *Doc, code: u21, mods: term.Mods) bool {
+    if (d.is_pdf) return pdf.press(a, d, code, mods);
     if (!mods.none()) return false;
     const line: usize = @intFromFloat(window.textSize(a) * 3);
-    const page: usize = @intFromFloat(a.page.seen * 0.9);
+    const page: usize = @intFromFloat(a.p.page.seen * 0.9);
     switch (code) {
         key.up => d.view_top -|= line,
         key.down => d.view_top += line,
         key.page_up => d.view_top -|= page,
         key.page_down => d.view_top += page,
         key.home => d.view_top = 0,
-        key.end => d.view_top = @intFromFloat(@max(a.page.height, 0)),
+        key.end => d.view_top = @intFromFloat(@max(a.p.page.height, 0)),
         key.enter, key.escape => leave(a, d),
         else => return false,
     }
@@ -1652,12 +1338,15 @@ pub fn typed(a: *App, d: *Doc, s: []const u8) void {
         ' ' => _ = press(a, d, key.page_down, .{}),
         'j' => _ = press(a, d, key.down, .{}),
         'k' => _ = press(a, d, key.up, .{}),
-        else => a.say(false, "Press Escape to edit", .{}),
+        else => if (d.is_pdf) {
+            if (s[0] == '+' or s[0] == '=') pdf.click(a, d, .zoom_in) else if (s[0] == '-') pdf.click(a, d, .zoom_out);
+        } else a.say(false, "Press Escape to edit", .{}),
     }
 }
 
 /// Back to the text.
 pub fn leave(a: *App, d: *Doc) void {
+    if (d.is_pdf) return;
     if (d.binary) return a.say(false, "This picture has no text to show", .{});
     d.view = .text;
     d.view_top = 0;
@@ -1677,11 +1366,12 @@ pub fn toggle(a: *App) void {
 
 pub fn click(a: *App, x: Act) !void {
     a.focus = .code;
-    if (x != .link or x.link >= a.page.links.len) return;
-    const href = a.page.links[x.link];
+    if (a.file()) |d| if (d.is_pdf) return pdf.click(a, d, x);
+    if (x != .link or x.link >= a.p.page.links.len) return;
+    const href = a.p.page.links[x.link];
     const d = a.file() orelse return;
     if (std.mem.startsWith(u8, href, "#")) {
-        for (a.page.anchors) |q| if (std.ascii.eqlIgnoreCase(q.name, href[1..])) {
+        for (a.p.page.anchors) |q| if (std.ascii.eqlIgnoreCase(q.name, href[1..])) {
             d.view_top = @intFromFloat(@max(q.y - 12, 0));
         };
         return;

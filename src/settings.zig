@@ -32,6 +32,8 @@ pub const Settings = struct {
     blink: bool = false,
     margin: i32 = 3,
     wheel: i32 = 3,
+    preview_tabs: bool = true,
+    wrap: enum { never, markdown, always } = .markdown,
 
     detect_indent: bool = true,
     tab_size: i32 = 4,
@@ -223,6 +225,7 @@ pub const infos = [_]Info{
     .{ .field = "close_quotes", .page = .editor, .section = "Auto close", .title = "Close quotes", .about = "The same for quotation marks" },
     .{ .field = "margin", .page = .editor, .section = "Scrolling", .title = "Lines kept around the cursor", .about = "Scrolling starts this far from the edge", .max = 15 },
     .{ .field = "wheel", .page = .editor, .section = "Scrolling", .title = "Scroll speed", .about = "Lines for each step of the wheel", .min = 1, .max = 20 },
+    .{ .field = "wrap", .page = .editor, .section = "Scrolling", .title = "Wrap long lines", .about = "Go on below instead of past the edge; one key changes it for a file", .labels = &.{ "Never", "Markdown", "Always" } },
     .{ .field = "numbers", .page = .editor, .section = "Gutter", .title = "Line numbers", .about = "Relative counts from the cursor", .labels = &.{ "Off", "On", "Relative" } },
     .{ .field = "whitespace", .page = .editor, .section = "Whitespace", .title = "Show spaces and tabs", .about = "As faint dots and arrows", .labels = &.{ "Never", "Selected", "Always" } },
     .{ .field = "minimap", .page = .editor, .section = "Minimap and scrollbar", .title = "Minimap", .about = "Only in terminals that show images" },
@@ -246,6 +249,7 @@ pub const infos = [_]Info{
     .{ .field = "search_case", .page = .files, .section = "Search", .title = "Upper and lower case in search", .about = "Smart cares once you type a capital", .labels = &.{ "Smart", "Ignore", "Match" } },
 
     .{ .field = "tabs", .page = .window, .section = "Tab bar", .title = "Tabs", .about = "Open files along the top" },
+    .{ .field = "preview_tabs", .page = .window, .section = "Tab bar", .title = "Preview tabs", .about = "One click only shows a file; its tab goes to the next one until you edit it" },
     .{ .field = "status", .page = .window, .section = "Status bar", .title = "Status bar", .about = "Position, size and language along the bottom" },
 
     .{ .field = "side_open", .page = .panels, .section = "Project panel", .title = "Sidebar", .about = "The project's files" },

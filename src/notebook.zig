@@ -42,6 +42,10 @@ const Cell = struct {
     count: ?i64 = null,
     outputs: std.ArrayList(Value) = .empty,
     arena: std.heap.ArenaAllocator,
+    /// Holds `raw` and `value` once they are not what was read.
+    kept: std.heap.ArenaAllocator,
+    /// Its outputs are not in the file yet.
+    fresh: bool = false,
     state: enum { idle, queued, running } = .idle,
     seconds: f64 = 0,
     ok: bool = true,
@@ -62,6 +66,7 @@ const Cell = struct {
         c.pictures.deinit(gpa);
         c.outputs.deinit(gpa);
         c.arena.deinit();
+        c.kept.deinit();
         c.doc.destroy();
         gpa.destroy(c);
     }
@@ -144,7 +149,7 @@ pub const Notebook = struct {
         n.kernel = null;
         for (n.cells.items) |c| c.state = .idle;
     }
-    fn current(n: *Notebook) ?*Cell {
+    pub fn current(n: *Notebook) ?*Cell {
         return if (n.sel < n.cells.items.len) n.cells.items[n.sel] else null;
     }
 };
@@ -261,7 +266,7 @@ fn newCell(n: *Notebook, kind: Kind, source: []const u8) !*Cell {
     d.tabs = false;
     if (source.len > 0) d.buf.insert(0, source);
     d.version += 1;
-    c.* = .{ .uid = next_uid, .kind = kind, .doc = d, .seen = d.version, .arena = .init(n.gpa) };
+    c.* = .{ .uid = next_uid, .kind = kind, .doc = d, .seen = d.version, .arena = .init(n.gpa), .kept = .init(n.gpa) };
     d.lang = langOf(n, kind);
     d.owner = n.file;
     next_uid += 1;
@@ -334,6 +339,20 @@ fn load(n: *Notebook, a: ?*App, d: *Doc) !void {
         if (i < old.items.len and old.items[i].kind == kind) {
             c.uid = old.items[i].uid;
             c.state = old.items[i].state;
+            // So do those that came while the text was being changed.
+            const was = old.items[i];
+            if (was.fresh and std.mem.eql(u8, try was.text(al), try c.text(al))) {
+                c.outputs.clearRetainingCapacity();
+                std.mem.swap(std.ArrayList(Value), &c.outputs, &was.outputs);
+                std.mem.swap(std.heap.ArenaAllocator, &c.arena, &was.arena);
+                was.forgetItems();
+                c.count = was.count;
+                c.seconds = was.seconds;
+                c.ok = was.ok;
+                c.fresh = true;
+                c.raw = "";
+                n.changed = true;
+            } else if (was.fresh) if (a) |app| app.say(true, "A cell was changed while it ran, so its results were left out", .{});
         }
         try n.cells.append(n.gpa, c);
     }
@@ -449,6 +468,8 @@ pub fn pending(d: *const Doc) bool {
 pub fn sync(d: *Doc) !void {
     if (!pending(d)) return;
     const n = d.note.?;
+    // The text was changed without the cells: `load` comes first.
+    if (n.version != d.version) return;
     var arena: std.heap.ArenaAllocator = .init(n.gpa);
     defer arena.deinit();
     const al = arena.allocator();
@@ -473,9 +494,13 @@ pub fn sync(d: *Doc) !void {
     if (lo < new.len or lo < old.len) try d.change(&.{.{ .lo = lo, .hi = old.len - tail, .text = new[lo .. new.len - tail] }});
     for (n.cells.items, starts) |c, s| {
         if (c.raw.len == 0 or c.seen != c.doc.version) {
-            c.raw = try n.arena.allocator().dupe(u8, new[s[0]..s[1]]);
-            c.value = std.json.parseFromSliceLeaky(Value, n.arena.allocator(), c.raw, .{ .parse_numbers = false }) catch null;
+            c.raw = "";
+            c.value = null;
+            _ = c.kept.reset(.retain_capacity);
+            c.raw = try c.kept.allocator().dupe(u8, new[s[0]..s[1]]);
+            c.value = std.json.parseFromSliceLeaky(Value, c.kept.allocator(), c.raw, .{ .parse_numbers = false }) catch null;
         }
+        c.fresh = false;
         c.seen = c.doc.version;
     }
     n.changed = false;
@@ -484,7 +509,15 @@ pub fn sync(d: *Doc) !void {
 
 /// Before anything looks at the files' texts.
 pub fn syncAll(a: *App) void {
-    for (a.docs.items) |d| sync(d) catch |e| a.say(true, "Notebook not updated: {s}", .{@errorName(e)});
+    for (a.docs.items) |d| {
+        reread(a, d);
+        sync(d) catch |e| a.say(true, "Notebook not updated: {s}", .{@errorName(e)});
+    }
+}
+/// Results are waiting, but the text was changed without the cells.
+fn reread(a: *App, d: *Doc) void {
+    const n = d.note orelse return;
+    if (n.version != d.version and pending(d) and !d.buf.indexing()) load(n, a, d) catch {};
 }
 
 // ---- running ---------------------------------------------------------------
@@ -534,6 +567,7 @@ fn run(a: *App, d: *Doc, i: usize) !void {
     c.seconds = 0;
     c.ok = true;
     c.raw = "";
+    c.fresh = true;
     n.changed = true;
     n.touched = a.t.now();
     try k.notify("execute", .{ .id = c.uid, .code = code });
@@ -578,6 +612,7 @@ pub fn tick(a: *App) !bool {
                 last = now;
             };
             if (!running and now - last > 150) {
+                reread(a, d);
                 try sync(d);
                 changed = true;
             }
@@ -621,6 +656,7 @@ fn message(a: *App, n: *Notebook, k: *lsp.Server, bytes: []const u8) !void {
             else => 0,
         } else 0;
         c.raw = "";
+        c.fresh = true;
         n.changed = true;
         n.touched = a.t.now();
         // Like Jupyter: an error stops what is waiting.
@@ -813,8 +849,8 @@ pub fn click(a: *App, x: Act, times: u32) !void {
             const shown = c.kind != .markdown or c.doc.buf.len() == 0;
             if (shown) {
                 // The first click already says where.
-                a.code = .{ .x = n.code_x, .y = c.y, .w = 1, .h = @intCast(c.lines()) };
-                a.gutter = 2;
+                a.p.code = .{ .x = n.code_x, .y = c.y, .w = 1, .h = @intCast(c.lines()) };
+                a.p.gutter = 2;
                 c.doc.top = 0;
                 c.doc.select(.at(a.textAt(c.doc)));
                 c.doc.reveal = .no;
@@ -842,7 +878,7 @@ pub fn pointedAt(a: *App, i: usize) ?*Doc {
     const n = d.note orelse return null;
     if (d.view != .notebook or n.broken != null or i >= n.cells.items.len) return null;
     const c = n.cells.items[i];
-    const row: i32 = @intFromFloat(@floor((a.mouse.y - a.text.y) / a.text.ch));
+    const row: i32 = @intFromFloat(@floor((a.mouse.y - a.p.text.y) / a.p.text.ch));
     return if (c.kind == .code and row >= c.y and row < c.out_y) c.doc else null;
 }
 /// Where the code of a cell is on the screen.
@@ -900,7 +936,7 @@ pub fn press(a: *App, d: *Doc, code: u21, mods: term.Mods) !bool {
         key.home => n.sel = 0,
         key.end => n.sel = n.cells.items.len - 1,
         key.page_up, key.page_down => {
-            const page: usize = @intCast(@max(a.code.h - 3, 1));
+            const page: usize = @intCast(@max(a.p.code.h - 3, 1));
             if (code == key.page_up) n.top -|= page else n.top += page;
             n.seek = false;
         },
@@ -1051,13 +1087,13 @@ fn pictureSize(a: *App, p: pictures.Source, room: f32) [2]f32 {
 fn itemRows(a: *App, c: *const Cell, x: Item, room: f32) usize {
     return switch (x) {
         .line, .row => 1,
-        .picture => |i| @intFromFloat(@max(@ceil((pictureSize(a, c.pictures.items[i], room)[1] + 4) / a.text.ch), 1)),
+        .picture => |i| @intFromFloat(@max(@ceil((pictureSize(a, c.pictures.items[i], room)[1] + 4) / a.p.text.ch), 1)),
     };
 }
 
 // ---- drawing ---------------------------------------------------------------
 
-pub const Placed = struct { id: u32, x: f32, y: f32, cols: u32, rows: u32, sy: u32, sh: u32, sw: u32, copy: u32 = 1 };
+pub const Placed = struct { id: u32, x: f32, y: f32, cols: u32, rows: u32, sy: u32, sh: u32, sw: u32, sx: u32 = 0, copy: u32 = 1 };
 pub const View = struct { shown: std.ArrayList(Placed) = .empty, next: std.ArrayList(Placed) = .empty };
 
 pub fn draw(a: *App, d: *Doc, b: Box) void {
@@ -1117,7 +1153,7 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
     if (body.h < 1 or body.w < 20) return;
     const left: i32 = 9;
     const w = body.w - left - 3;
-    const room = @as(f32, @floatFromInt(w - 2)) * a.text.cw;
+    const room = @as(f32, @floatFromInt(w - 2)) * a.p.text.cw;
     const h: usize = @intCast(body.h);
 
     // Heights first, then where to look.
@@ -1175,7 +1211,7 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
             const all = clipRows(body, .{ .x = body.x + 1, .y = y0, .w = 1, .h = @intCast(p.source + p.out) });
             if (all) |r| {
                 const px = a.px(r);
-                a.shape(.guides, .{ .x = px.x + a.text.cw * 0.2, .y = px.y - 2 * k, .w = @max(1.5 * k, 2), .h = px.h + 4 * k }, @splat(k), if (a.focus == .code) f.accent else f.faint);
+                a.shape(.guides, .{ .x = px.x + a.p.text.cw * 0.2, .y = px.y - 2 * k, .w = @max(1.5 * k, 2), .h = px.h + 4 * k }, @splat(k), if (a.focus == .code) f.accent else f.faint);
             }
         }
         // Number, state and the button to run.
@@ -1198,8 +1234,8 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
             const hidden: usize = @intCast(r.y - y0);
             if (editing or p.md.len == 0 and c.doc.buf.len() > 0) {
                 const keep = a.set;
-                const code = a.code;
-                const gutter = a.gutter;
+                const code = a.p.code;
+                const gutter = a.p.gutter;
                 const reveal = c.doc.reveal;
                 a.set.numbers = .off;
                 a.set.minimap = false;
@@ -1210,14 +1246,14 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
                 a.passive = !editing;
                 if (!editing) c.doc.reveal = .no;
                 c.doc.top = hidden;
-                a.code = r;
+                a.p.code = r;
                 a.drawCode(c.doc, r);
                 a.set = keep;
                 a.passive = false;
                 // Only the cell being edited is where the mouse and keys go.
                 if (!editing) {
-                    a.code = code;
-                    a.gutter = gutter;
+                    a.p.code = code;
+                    a.p.gutter = gutter;
                     c.doc.reveal = reveal;
                 }
             } else if (p.md.len > 0) {
@@ -1275,7 +1311,7 @@ fn clipRows(body: Box, r: Box) ?Box {
 /// Move the cell under the mouse sideways, or its outputs.
 pub fn slide(a: *App, d: *Doc, left: bool) bool {
     const n = d.note orelse return false;
-    const row: i32 = @intFromFloat(@floor((a.mouse.y - a.text.y) / a.text.ch));
+    const row: i32 = @intFromFloat(@floor((a.mouse.y - a.p.text.y) / a.p.text.ch));
     var under: ?*Cell = null;
     for (n.cells.items) |c| if (c.y <= row and c.y != gone) {
         under = c;
@@ -1291,7 +1327,7 @@ fn place(a: *App, p: pictures.Source, at: canvas.Rect, body: canvas.Rect, room: 
     const size = pictureSize(a, p, room);
     if (size[0] == 0) {
         const s = a.pics.get(p);
-        const m = a.text;
+        const m = a.p.text;
         _ = a.put(@intFromFloat(@round((at.x - m.x) / m.cw)), @intFromFloat(@round((at.y - m.y) / m.ch)), 60, a.th.faint, if (s == null or s.?.failed()) "This picture cannot be shown; that needs ImageMagick" else "Loading the picture…");
         return;
     }
@@ -1300,35 +1336,42 @@ fn place(a: *App, p: pictures.Source, at: canvas.Rect, body: canvas.Rect, room: 
 
 /// Show a picture in `r`, cut to what is inside `body`.
 pub fn show(a: *App, p: pictures.Source, r: canvas.Rect, body: canvas.Rect) bool {
+    if (a.pics.sized(p, r.w, r.h)) |s| return putShot(a, s, true, r, body);
+    // Until then, or without ImageMagick, the terminal scales it to cells.
+    const s = a.pics.get(p) orelse return false;
+    return s.ready() and putShot(a, s, false, r, body);
+}
+/// One that is ready: pixel for pixel when it has the size of `r`.
+pub fn putShot(a: *App, s: *pictures.Shot, exact: bool, r: canvas.Rect, body: canvas.Rect) bool {
+    const x0 = @round(@max(r.x, body.x));
+    const x1 = @round(@min(r.right(), body.right()));
     const y0 = @round(@max(r.y, body.y));
     const y1 = @round(@min(r.bottom(), body.bottom()));
-    if (y1 - y0 < 1) return false;
-    var x: Placed = .{ .id = 0, .x = @round(r.x), .y = y0, .cols = 0, .rows = 0, .sy = 0, .sh = 0, .sw = 0 };
-    if (a.pics.sized(p, r.w, r.h)) |s| {
-        // As it is, pixel for pixel.
-        s.send(a.t) catch return false;
-        x.id = s.id;
+    if (y1 - y0 < 1 or x1 - x0 < 1) return false;
+    var x: Placed = .{ .id = s.id, .x = x0, .y = y0, .cols = 0, .rows = 0, .sy = 0, .sh = 0, .sw = 0 };
+    s.send(a.t) catch return false;
+    if (exact) {
+        x.sx = @intFromFloat(@min(x0 - @round(r.x), s.w - 1));
+        x.sw = @intFromFloat(@max(@min(x1 - x0, s.w - @as(f32, @floatFromInt(x.sx))), 1));
         x.sy = @intFromFloat(@min(y0 - @round(r.y), s.h - 1));
         x.sh = @intFromFloat(@max(@min(y1 - y0, s.h - @as(f32, @floatFromInt(x.sy))), 1));
-        x.sw = @intFromFloat(s.w);
     } else {
-        // Until then, or without ImageMagick, the terminal scales it to cells.
-        const s = a.pics.get(p) orelse return false;
-        if (!s.ready()) return false;
-        s.send(a.t) catch return false;
         const rows = @floor((y1 - y0) / a.t.ch + 0.01);
         if (rows < 1) return false;
-        const scale = s.h / r.h;
-        const sy = (y0 - r.y) * scale;
-        x.id = s.id;
+        const across = s.w / r.w;
+        const down = s.h / r.h;
+        const sy = (y0 - r.y) * down;
+        const sx = (x0 - r.x) * across;
         x.y = @floor(y0 / a.t.ch) * a.t.ch;
         if (x.y < y0 - 0.5) x.y += a.t.ch;
-        x.x = @round(r.x / a.t.cw) * a.t.cw;
-        x.cols = @intFromFloat(@max(@round(r.w / a.t.cw), 1));
+        x.x = @round(x0 / a.t.cw) * a.t.cw;
+        const cols = @max(@round((x1 - x0) / a.t.cw), 1);
+        x.cols = @intFromFloat(cols);
         x.rows = @intFromFloat(rows);
+        x.sx = @intFromFloat(@min(sx, s.w - 1));
+        x.sw = @intFromFloat(@max(@min((x1 - x0) * across, s.w - sx), 1));
         x.sy = @intFromFloat(@min(sy, s.h - 1));
-        x.sh = @intFromFloat(@max(@min(rows * a.t.ch * scale, s.h - sy), 1));
-        x.sw = @intFromFloat(s.w);
+        x.sh = @intFromFloat(@max(@min(rows * a.t.ch * down, s.h - sy), 1));
     }
     // One place for each picture on a page, so number the copies.
     for (a.note_view.next.items) |o| if (o.id == x.id) {
@@ -1355,7 +1398,7 @@ pub fn flush(a: *App) !void {
         const same = for (v.shown.items) |old| {
             if (std.meta.eql(old, x)) break true;
         } else false;
-        if (!same or a.force) try a.t.placePart(x.id, x.copy, -20, x.x, x.y, x.cols, x.rows, x.sy, x.sw, x.sh);
+        if (!same or a.force) try a.t.placePart(x.id, x.copy, -20, x.x, x.y, x.cols, x.rows, x.sx, x.sy, x.sw, x.sh);
     }
     std.mem.swap(std.ArrayList(Placed), &v.shown, &v.next);
     v.next.clearRetainingCapacity();

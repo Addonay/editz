@@ -9,12 +9,14 @@ const notebook = @import("notebook.zig");
 const watching = @import("watch.zig");
 const doc_mod = @import("doc.zig");
 const ui = @import("ui.zig");
+const folding = @import("rows.zig");
 const gui = @import("gui.zig");
 const window = @import("window.zig");
 const syntax = @import("syntax.zig");
 const term = @import("term.zig");
 const files = @import("files.zig");
 const canvas = @import("canvas.zig");
+const picker = @import("picker.zig");
 const App = ui.App;
 const Doc = doc_mod.Doc;
 const Color = canvas.Color;
@@ -62,9 +64,22 @@ const Signature = struct { doc: usize, pos: usize, text: []u8, lo: usize, hi: us
 const Fix = struct { server: *lsp.Server, parsed: *Kept, value: Value, title: []const u8 };
 const Kept = struct { json: std.json.Parsed(Value), used: usize };
 const Fixes = struct { doc: usize, pos: usize, list: std.ArrayList(Fix) = .empty, kept: std.ArrayList(*Kept) = .empty, row: usize = 0, waiting: usize = 0 };
+const Same = struct {
+    doc: usize = 0,
+    version: u64 = 0,
+    list: std.ArrayList([2]usize) = .empty,
+    /// The cursor that was asked about.
+    asked: struct { doc: usize = 0, version: u64 = 0, pos: usize = 0 } = .{},
+
+    fn around(s: *const Same, d: *const Doc, pos: usize) bool {
+        if (s.doc != d.uid or s.version != d.version) return false;
+        for (s.list.items) |x| if (pos >= x[0] and pos <= x[1]) return true;
+        return false;
+    }
+};
 /// The versions that texts had when a server was asked to change them.
 const Seen = struct { doc: usize, version: u64 };
-const Card = struct { doc: usize, lo: usize, hi: usize, text: []u8, scroll: f32 = 0, by_key: bool, line: u32 = 0 };
+const Card = struct { doc: usize, lo: usize, hi: usize, text: []u8, scroll: f32 = 0, by_key: bool, line: u32 = 0, view: u32 = 0 };
 
 pub const State = struct {
     client: lsp.Client,
@@ -90,6 +105,8 @@ pub const State = struct {
     /// Save this file once it has been formatted.
     save_doc: usize = 0,
     save_until: i64 = 0,
+    /// Where else the name under the cursor is, in one version of a text.
+    same: Same = .{},
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         s.watch.clear(gpa);
@@ -98,6 +115,7 @@ pub const State = struct {
         s.closeSig(gpa);
         s.closeFixes(gpa);
         s.seen.deinit(gpa);
+        s.same.list.deinit(gpa);
         s.places.deinit(gpa);
         s.place_arena.deinit();
         for (s.trail.items) |t| gpa.free(t.path);
@@ -146,32 +164,43 @@ fn offset(d: *const Doc, line: usize, char: usize, utf16: bool) usize {
     const start = d.buf.lineStart(line);
     const end = d.lineEnd(line);
     if (!utf16) return @min(start + char, end);
-    var tmp: [4096]u8 = undefined;
-    const s = d.buf.read(start, tmp[0..@min(end - start, tmp.len)]);
-    var i: usize = 0;
-    var n: usize = 0;
-    while (i < s.len and n < char) {
-        const c = term.decodeChar(s[i..]);
-        i += c.len;
-        n += if (c.cp >= 0x10000) 2 else 1;
-    }
-    return start + i;
+    var units: Units = .{ .d = d, .at = start, .end = end };
+    while (units.n < char and units.step()) {}
+    return units.at;
 }
+/// Counts UTF-16 units along a line of any length.
+const Units = struct {
+    d: *const Doc,
+    at: usize,
+    end: usize,
+    n: usize = 0,
+    tmp: [4096]u8 = undefined,
+    s: []const u8 = "",
+    i: usize = 0,
+
+    fn step(u: *Units) bool {
+        if (u.at >= u.end) return false;
+        // Characters are never split between two parts.
+        if (u.s.len - u.i < 4 and u.at + (u.s.len - u.i) < u.end) {
+            u.s = u.d.buf.read(u.at, u.tmp[0..@min(u.end - u.at, u.tmp.len)]);
+            u.i = 0;
+        }
+        if (u.i >= u.s.len) return false;
+        const c = term.decodeChar(u.s[u.i..]);
+        u.i += c.len;
+        u.at += c.len;
+        u.n += if (c.cp >= 0x10000) 2 else 1;
+        return true;
+    }
+};
 const Position = struct { line: usize, character: usize };
 fn position(d: *const Doc, pos: usize, utf16: bool) Position {
     const line = d.buf.lineOf(pos);
     const start = d.buf.lineStart(line);
     if (!utf16) return .{ .line = line, .character = pos - start };
-    var tmp: [4096]u8 = undefined;
-    const s = d.buf.read(start, tmp[0..@min(pos - start, tmp.len)]);
-    var i: usize = 0;
-    var n: usize = 0;
-    while (i < s.len) {
-        const c = term.decodeChar(s[i..]);
-        i += c.len;
-        n += if (c.cp >= 0x10000) 2 else 1;
-    }
-    return .{ .line = line, .character = n };
+    var units: Units = .{ .d = d, .at = start, .end = pos };
+    while (units.step()) {}
+    return .{ .line = line, .character = units.n };
 }
 
 fn get(v: ?Value, name: []const u8) ?Value {
@@ -478,11 +507,23 @@ pub fn close(a: *App) void {
 }
 
 /// The texts that are on the screen: one, or the cells of a notebook.
+/// What is on the screen, in every view. While it goes on, the view it is at
+/// is the current one, so go back after it.
 const Shown = struct {
     a: *App,
     i: usize = 0,
+    view: usize = 0,
 
     fn next(t: *Shown) ?*Doc {
+        while (t.view < t.a.views.items.len) {
+            _ = t.a.look(t.a.views.items[t.view]);
+            if (t.here()) |d| return d;
+            t.view += 1;
+            t.i = 0;
+        }
+        return null;
+    }
+    fn here(t: *Shown) ?*Doc {
         const f = t.a.file() orelse return null;
         defer t.i += 1;
         if (f.view == .notebook) if (f.note) |n| if (n.broken == null) {
@@ -502,11 +543,30 @@ pub fn patience(a: *App) i32 {
     const d = a.doc() orelse return 1000;
     _ = d;
     if (a.set.inlay_hints) {
+        const view = a.p;
+        defer _ = a.look(view);
         var it: Shown = .{ .a = a };
         while (it.next()) |x| if (x.hints_version != x.version and quietServer(x, .hints) != null) return 60;
     }
-    if (a.intel.rested != 0 or a.intel.save_doc != 0) return 60;
+    if (a.intel.rested != 0 or a.intel.save_doc != 0 or wantSame(a) != null) return 60;
     return 1000;
+}
+
+/// The text and place to ask about, when the cursor is at a new name.
+fn wantSame(a: *App) ?*Doc {
+    const s = &a.intel.same;
+    if (!a.set.occurrences or a.focus != .code or a.intel.comp != null) return null;
+    const d = a.doc() orelse return null;
+    if (d.view != .text or d.sels.items.len != 1 or !d.main().empty()) return null;
+    const pos = d.main().head;
+    if (s.asked.doc == d.uid and s.asked.version == d.version and s.asked.pos == pos) return null;
+    return if (quietServer(d, .marks) != null and d.sent == d.version) d else null;
+}
+/// The other places of the name at the cursor.
+pub fn sameOf(a: *App, d: *const Doc) []const [2]usize {
+    const s = &a.intel.same;
+    if (!a.set.occurrences or !d.main().empty() or !s.around(d, d.main().head)) return &.{};
+    return s.list.items;
 }
 
 /// Exchange news with the servers. True when the screen may differ.
@@ -543,6 +603,8 @@ pub fn tick(a: *App) !bool {
         var it: Texts = .{ .a = a };
         while (it.next()) |d| if (d.sent != d.version and (d.servers[0] != null or d.servers[1] != null) and (d.buf.len() < 256 * 1024 or now - d.touched > 150)) push(a, d) catch {};
     }
+    const view = a.p;
+    errdefer _ = a.look(view);
     var shown: Shown = .{ .a = a };
     while (shown.next()) |d| {
         // Types for what is on screen and around it, once typing pauses.
@@ -562,6 +624,20 @@ pub fn tick(a: *App) !bool {
             changed = true;
         }
     }
+    _ = a.look(view);
+    if (now - a.last_input > 70) if (wantSame(a)) |d| {
+        const pos = d.main().head;
+        st.same.asked = .{ .doc = d.uid, .version = d.version, .pos = pos };
+        const w = d.wordAt(pos);
+        const c = d.buf.byte(w.lo()) orelse ' ';
+        // Moving inside a name changes nothing.
+        if (!st.same.around(d, pos) and !w.empty() and (std.ascii.isAlphanumeric(c) or c == '_' or c == '@' or c >= 0x80)) {
+            const s = quietServer(d, .marks).?;
+            const u = try uriOf(a.gpa, d);
+            defer a.gpa.free(u);
+            try s.request(.marks, "textDocument/documentHighlight", .{ .doc = d.uid, .version = d.version, .pos = pos }, .{ .textDocument = .{ .uri = u }, .position = position(d, pos, s.utf16) });
+        }
+    };
     if (st.sig) |c| {
         // Parameters go away as soon as the cursor is out of the call.
         const d = a.doc();
@@ -715,7 +791,7 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
         .initialize => {
             const caps = get(r, "capabilities");
             s.utf16 = !std.mem.eql(u8, str(get(caps, "positionEncoding")) orelse "utf-16", "utf-8");
-            const table = [_]struct { []const u8, lsp.Kind }{ .{ "hoverProvider", .hover }, .{ "inlayHintProvider", .hints }, .{ "completionProvider", .completion }, .{ "definitionProvider", .definition }, .{ "referencesProvider", .references }, .{ "documentFormattingProvider", .format }, .{ "renameProvider", .rename }, .{ "signatureHelpProvider", .signature }, .{ "codeActionProvider", .actions } };
+            const table = [_]struct { []const u8, lsp.Kind }{ .{ "hoverProvider", .hover }, .{ "inlayHintProvider", .hints }, .{ "completionProvider", .completion }, .{ "definitionProvider", .definition }, .{ "referencesProvider", .references }, .{ "documentFormattingProvider", .format }, .{ "renameProvider", .rename }, .{ "signatureHelpProvider", .signature }, .{ "codeActionProvider", .actions }, .{ "documentSymbolProvider", .symbols }, .{ "workspaceSymbolProvider", .all_symbols }, .{ "documentHighlightProvider", .marks } };
             s.caps = .empty;
             for (table) |t| if (get(caps, t[0])) |x| if (x != .null and !(x == .bool and !x.bool)) s.caps.insert(t[1]);
             for ([_][]const u8{ "completionProvider", "codeActionProvider" }, [_]lsp.Kind{ .resolve, .action }) |name, kind| if (get(get(caps, name), "resolveProvider")) |x| if (x == .bool and x.bool) s.caps.insert(kind);
@@ -750,6 +826,8 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
                 break :blk .{ w.lo(), w.hi() };
             };
             const by_key = a.intel.card != null and a.intel.card.?.by_key;
+            const from = a.look(if (by_key) a.p else a.hover_in orelse a.p);
+            defer _ = a.look(from);
             if (!by_key) {
                 // The mouse may have left meanwhile.
                 if (pointedDoc(a) != d) return false;
@@ -835,6 +913,17 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
             to.select(.at(rangeOf(to, span, s.utf16)[0]));
             to.reveal = .center;
         },
+        .symbols => if (a.doc()) |d| if (d.uid == q.doc) try picker.answered(a, r, false, s.utf16),
+        .marks => {
+            const d = docOf(a, q.doc) orelse return false;
+            const st = &a.intel.same;
+            if (d.version != q.version or st.asked.pos != q.pos or st.asked.doc != q.doc) return false;
+            st.list.clearRetainingCapacity();
+            st.doc = d.uid;
+            st.version = d.version;
+            for (arr(r)) |x| if (st.list.items.len < 5000) try st.list.append(a.gpa, rangeOf(d, get(x, "range"), s.utf16));
+        },
+        .all_symbols => try picker.answered(a, r, true, s.utf16),
         .references => {
             clearPlaces(a, "References");
             for (arr(r)) |x| {
@@ -1168,6 +1257,27 @@ fn askIn(a: *App, d: *Doc, kind: lsp.Kind, pos: usize) !void {
     }
 }
 
+/// Ask for the names in the file, or for those in the project that fit.
+/// False when there is nobody to ask.
+pub fn symbols(a: *App, fitting: ?[]const u8) !bool {
+    if (fitting) |q| {
+        const s = blk: {
+            if (a.doc()) |d| if (serverFor(a, d, .all_symbols)) |s| break :blk s;
+            for (a.intel.client.servers.items) |s| if (s.state == .running and s.caps.contains(.all_symbols)) break :blk s;
+            a.say(false, "No running language server can list the names in a project", .{});
+            return false;
+        };
+        try s.request(.all_symbols, "workspace/symbol", .{}, .{ .query = q });
+        return true;
+    }
+    const d = a.doc() orelse return false;
+    const s = serverFor(a, d, .symbols) orelse return false;
+    const u = try uriOf(a.gpa, d);
+    defer a.gpa.free(u);
+    try s.request(.symbols, "textDocument/documentSymbol", .{ .doc = d.uid, .version = d.version }, .{ .textDocument = .{ .uri = u } });
+    return true;
+}
+
 pub fn rename(a: *App, name: []const u8) !void {
     const d = a.doc() orelse return;
     const s = serverFor(a, d, .rename) orelse return;
@@ -1237,7 +1347,8 @@ fn applyEdits(a: *App, d: *Doc, list: []const Value, utf16: bool) !usize {
 }
 
 fn applyWorkspace(a: *App, edit: ?Value, utf16: bool) !usize {
-    const active = a.active;
+    const was = a.file();
+    const view = a.p;
     const al = a.frame.allocator();
     const Job = struct { uri: []const u8, version: ?i64, edits: std.ArrayList(Value) = .empty, doc: *Doc = undefined, ready: []const doc_mod.Edit = &.{} };
     var jobs: std.ArrayList(Job) = .empty;
@@ -1263,8 +1374,8 @@ fn applyWorkspace(a: *App, edit: ?Value, utf16: bool) !usize {
         while (it.next()) |e| try Add.add(&jobs, al, e.key_ptr.*, null, arr(e.value_ptr.*));
     };
     // First see that every part still fits; then change all or nothing.
-    defer if (active < a.docs.items.len) {
-        a.active = active;
+    defer if (was) |d| if (view.indexOf(d)) |i| {
+        view.front = i;
     };
     for (jobs.items) |*j| {
         j.doc = docOfUri(a, j.uri) orelse blk: {
@@ -1540,7 +1651,7 @@ fn asCall(gpa: Allocator, d: *Doc, v: Value, lo: usize, hi: usize, out: *std.Arr
         2, 3 => {}, // methods and functions
         else => return,
     }
-    const calling = [_][]const u8{ "Zig", "Rust", "C", "C++", "Go", "TypeScript", "JavaScript", "Python", "Java", "Lua" };
+    const calling = [_][]const u8{ "Zig", "Rust", "C", "C++", "Go", "TypeScript", "JavaScript", "Python", "Java", "Lua", "Svelte" };
     for (calling) |x| {
         if (std.mem.eql(u8, d.lang.name, x)) break;
     } else return;
@@ -1856,6 +1967,8 @@ fn perform(a: *App, s: *lsp.Server, v: Value) !void {
 // ---- documentation ---------------------------------------------------------
 
 fn pointed(a: *App) !void {
+    const from = a.look(a.hover_in orelse a.p);
+    defer _ = a.look(from);
     const d = pointedDoc(a) orelse return;
     const aim: Aim = .at(a, d);
     defer aim.back();
@@ -1886,10 +1999,10 @@ fn showCard(a: *App, d: *Doc, span: [2]usize, text: []const u8, by_key: bool) !v
         if (x.lo <= span[1] and x.hi >= span[0]) break true;
     } else false;
     if (std.mem.trim(u8, text, " \n").len == 0 and !problem) {
-        if (by_key) a.intel.card = .{ .doc = d.uid, .lo = span[0], .hi = span[1], .text = try a.gpa.dupe(u8, ""), .by_key = true };
+        if (by_key) a.intel.card = .{ .doc = d.uid, .lo = span[0], .hi = span[1], .text = try a.gpa.dupe(u8, ""), .by_key = true, .view = a.p.slot };
         return;
     }
-    a.intel.card = .{ .doc = d.uid, .lo = span[0], .hi = span[1], .text = try a.gpa.dupe(u8, text), .by_key = by_key };
+    a.intel.card = .{ .doc = d.uid, .lo = span[0], .hi = span[1], .text = try a.gpa.dupe(u8, text), .by_key = by_key, .view = a.p.slot };
 }
 
 /// The text under the mouse, which can be a cell that is not being edited.
@@ -1907,20 +2020,23 @@ const Aim = struct {
     code: ui.Box,
     gutter: i32,
     top: usize,
+    skip: usize,
 
     fn at(a: *App, d: *Doc) Aim {
-        const x: Aim = .{ .a = a, .d = d, .code = a.code, .gutter = a.gutter, .top = d.top };
+        const x: Aim = .{ .a = a, .d = d, .code = a.p.code, .gutter = a.p.gutter, .top = d.top, .skip = d.skip };
         if (a.doc() != d) if (notebook.boxOf(a, d)) |b| {
-            a.code = b;
-            a.gutter = 2;
+            a.p.code = b;
+            a.p.gutter = 2;
             d.top = 0;
+            d.skip = 0;
         };
         return x;
     }
     fn back(x: Aim) void {
-        x.a.code = x.code;
-        x.a.gutter = x.gutter;
+        x.a.p.code = x.code;
+        x.a.p.gutter = x.gutter;
         x.d.top = x.top;
+        x.d.skip = x.skip;
     }
 };
 /// The text a card is about, if it is on the screen.
@@ -2027,7 +2143,9 @@ pub fn anyLog(a: *App) !void {
 // ---- drawing ---------------------------------------------------------------
 
 /// Text with a little Markdown, laid out in pixels.
-const Flow = struct {
+pub const Flow = struct {
+    /// How far to the right anything goes.
+    far: f32 = 0,
     a: *App,
     r: Rect,
     y: f32,
@@ -2067,6 +2185,7 @@ const Flow = struct {
                     continue;
                 }
                 const style = a.codeStyle(kinds[i]);
+                f.far = @max(f.far, f.r.x + cw * @as(f32, @floatFromInt(col + n)));
                 f.text(if (style.italic) .italic else .code, f.r.x + cw * @as(f32, @floatFromInt(col)), cw * @as(f32, @floatFromInt(n)), h, style.fg, l[i..j]);
                 col += n;
                 i = j;
@@ -2126,13 +2245,131 @@ const Flow = struct {
             }
             f.text(fc, x, w, h, if (link) a.th.accent else if (mono) a.th.kinds[@backingInt(syntax.Kind.string)] else f.fg, word);
             if (link and !f.dry) a.g.shape(.{ .x = x, .y = f.y + h * 0.84, .w = w, .h = 1 }, 0, a.th.accent.mix(a.th.pop, 0.4));
+            f.far = @max(f.far, x + bare);
             x += w;
             i = j;
         }
         f.y += h;
     }
 
-    fn markdown(f: *Flow, s: []const u8, lang0: *const syntax.Lang) void {
+    const most_columns = 12;
+    /// The cells of a row such as `| a | b |`.
+    fn cells(l: []const u8, out: *[most_columns][]const u8) usize {
+        const t = std.mem.trim(u8, l, " \r");
+        var n: usize = 0;
+        var i: usize = 1;
+        var from: usize = 1;
+        while (i <= t.len and n < out.len) : (i += 1) {
+            if (i < t.len and (t[i] != '|' or t[i - 1] == '\\')) continue;
+            if (i < t.len or std.mem.trim(u8, t[@min(from, t.len)..], " ").len > 0) {
+                out[n] = std.mem.trim(u8, t[@min(from, t.len)..i], " ");
+                n += 1;
+            }
+            from = i + 1;
+        }
+        return n;
+    }
+    /// `s` begins with the line below the names of the columns.
+    fn ruled(s: []const u8) bool {
+        const l = std.mem.trim(u8, s[0 .. std.mem.findScalar(u8, s, '\n') orelse s.len], " \r");
+        return l.len > 2 and l[0] == '|' and std.mem.findScalar(u8, l, '-') != null and std.mem.findNone(u8, l, "|-: ") == null;
+    }
+    /// A table with lines around its cells.
+    fn table(f: *Flow, src: []const u8) void {
+        const a = f.a;
+        const al = a.frame.allocator();
+        const u = window.unit(a);
+        const px = @round(6 * u);
+        const py = @round(f.size * 0.13);
+        const Row = struct { c: [most_columns][]const u8, n: usize };
+        var list: std.ArrayList(Row) = .empty;
+        var it = std.mem.splitScalar(u8, src, '\n');
+        var i: usize = 0;
+        while (it.next()) |l| : (i += 1) {
+            if (i == 1) continue;
+            var r: Row = .{ .c = undefined, .n = 0 };
+            r.n = cells(l, &r.c);
+            if (r.n > 0) list.append(al, r) catch return;
+        }
+        if (list.items.len == 0) return;
+        const n = list.items[0].n;
+        var wide: [most_columns]f32 = @splat(2 * px);
+        var sum: f32 = 1;
+        for (0..n) |k| {
+            for (list.items, 0..) |r, j| if (k < r.n) {
+                var probe: Flow = .{ .a = a, .r = .{ .x = 0, .y = 0, .w = 1e6, .h = 0 }, .y = 0, .size = f.size, .dry = true, .fg = f.fg, .dim = f.dim };
+                probe.prose(r.c[k], 0, if (j == 0) .bold else .ui);
+                wide[k] = @max(wide[k], @ceil(probe.far) + 2 * px + 2);
+            };
+            sum += wide[k];
+        }
+        // Too wide: the wide columns give, and their text goes on below.
+        if (sum > f.r.w) {
+            const fair = f.r.w / @as(f32, @floatFromInt(n));
+            var fixed: f32 = 0;
+            var loose: f32 = 0;
+            for (wide[0..n]) |w| if (w <= fair) {
+                fixed += w;
+            } else {
+                loose += w;
+            };
+            for (wide[0..n]) |*w| if (w.* > fair) {
+                w.* = @floor(w.* * @max(f.r.w - 1 - fixed, fair) / loose);
+            };
+            sum = 1;
+            for (wide[0..n]) |w| sum += w;
+        }
+        f.far = @max(f.far, f.r.x + sum);
+        const keep = f.r;
+        const far = f.far;
+        const dry = f.dry;
+        defer {
+            f.r = keep;
+            f.far = far;
+            f.dry = dry;
+        }
+        var tall = al.alloc(f32, list.items.len) catch return;
+        var total: f32 = 1;
+        const top = f.y;
+        f.dry = true;
+        for (list.items, 0..) |r, j| {
+            tall[j] = 0;
+            var x = keep.x;
+            for (0..@min(n, r.n)) |k| {
+                f.y = 0;
+                f.r = .{ .x = x + px, .y = 0, .w = wide[k] - 2 * px, .h = 0 };
+                f.prose(r.c[k], 0, if (j == 0) .bold else .ui);
+                tall[j] = @max(tall[j], f.y);
+                x += wide[k];
+            }
+            tall[j] += 2 * py;
+            total += tall[j];
+        }
+        if (!dry) {
+            a.g.box(.{ .x = keep.x, .y = top, .w = sum, .h = total }, 6 * u, a.th.border, a.th.pop);
+            var x = keep.x;
+            for (wide[0..n -| 1]) |w| {
+                x += w;
+                a.g.shape(.{ .x = x, .y = top, .w = 1, .h = total }, 0, a.th.border);
+            }
+            f.dry = false;
+            var y = top;
+            for (list.items, 0..) |r, j| {
+                if (j > 0) a.g.shape(.{ .x = keep.x, .y = y, .w = sum, .h = 1 }, 0, a.th.border);
+                x = keep.x;
+                for (0..@min(n, r.n)) |k| {
+                    f.y = y + py;
+                    f.r = .{ .x = x + px, .y = 0, .w = wide[k] - 2 * px, .h = 0 };
+                    f.prose(r.c[k], 0, if (j == 0) .bold else .ui);
+                    x += wide[k];
+                }
+                y += tall[j];
+            }
+        }
+        f.y = top + total;
+    }
+
+    pub fn markdown(f: *Flow, s: []const u8, lang0: *const syntax.Lang) void {
         var it = std.mem.splitScalar(u8, s, '\n');
         var gap = false;
         var first = true;
@@ -2146,7 +2383,8 @@ const Flow = struct {
             const head = std.mem.startsWith(u8, t, "#") and std.mem.findScalar(u8, t[0..@min(t.len, 7)], ' ') != null;
             const item = std.mem.startsWith(u8, t, "- ") or std.mem.startsWith(u8, t, "* ");
             const rule = t.len >= 3 and std.mem.findNone(u8, t, "-") == null;
-            if (para.items.len > 0 and (t.len == 0 or fence or head or item or rule)) {
+            const grid = t.len > 1 and t[0] == '|' and ruled(it.rest());
+            if (para.items.len > 0 and (t.len == 0 or fence or head or item or rule or grid)) {
                 if (gap and !first) f.y += f.size * 0.5;
                 f.prose(para.items, 0, .ui);
                 para = .empty;
@@ -2158,7 +2396,7 @@ const Flow = struct {
                 gap = true;
                 continue;
             }
-            if (!fence and !head and !item and !rule) {
+            if (!fence and !head and !item and !rule and !grid) {
                 if (para.items.len > 0) para.append(al, ' ') catch return;
                 para.appendSlice(al, t) catch return;
                 continue;
@@ -2166,7 +2404,17 @@ const Flow = struct {
             if (gap and !first) f.y += f.size * 0.5;
             first = false;
             gap = false;
-            if (fence) {
+            if (grid) {
+                const from = @intFromPtr(l0.?.ptr) - @intFromPtr(s.ptr);
+                var end = from + l0.?.len;
+                while (it.peek()) |q| {
+                    if (!std.mem.startsWith(u8, std.mem.trimStart(u8, q, " "), "|")) break;
+                    end = @intFromPtr(q.ptr) - @intFromPtr(s.ptr) + q.len;
+                    _ = it.next();
+                }
+                f.table(s[from..end]);
+                gap = true;
+            } else if (fence) {
                 const start = it.index orelse return;
                 var end = start;
                 while (it.next()) |q| {
@@ -2213,29 +2461,41 @@ pub fn draw(a: *App) void {
     if (st.sig != null) if (pixels) drawSig(a) else plainSig(a);
     if (fixes) (if (pixels) drawFixes(a) else plainFixes(a)) //
     else if (st.comp != null) (if (pixels) drawList(a) else plainList(a)) //
-    else if (st.card != null) (if (pixels) drawCard(a) else plainCard(a));
+    else if (st.card) |c| {
+        // Over the view that has the word.
+        const from = a.look(for (a.views.items) |v| {
+            if (v.slot == c.view) break v;
+        } else a.p);
+        defer _ = a.look(from);
+        if (pixels) drawCard(a) else plainCard(a);
+    }
     if (st.menu) if (pixels) drawMenu(a) else plainMenu(a);
 }
 
 /// The cell where a position is on screen.
 fn cellOf(a: *App, d: *Doc, pos: usize) ?[2]i32 {
-    const line = d.buf.lineOf(@min(pos, d.buf.len()));
-    if (line < d.top or line >= d.top + @as(usize, @intCast(a.code.h))) return null;
-    const col = d.colOf(@min(pos, d.buf.len())) + d.hintsBefore(pos);
-    if (col < d.left) return null;
-    return .{ a.code.x + a.gutter + @as(i32, @intCast(col - d.left)), a.code.y + @as(i32, @intCast(line - d.top)) };
+    var w: folding.Walk = .init(d, d.top);
+    const at = @min(pos, d.buf.len());
+    while (w.next()) |p| {
+        if (p.y >= d.skip + @as(usize, @intCast(@max(a.p.code.h, 0)))) break;
+        if (p.y < d.skip or !p.has(at)) continue;
+        const col = folding.colOn(d, p, at);
+        if (col < d.left) return null;
+        return .{ a.p.code.x + a.p.gutter + @as(i32, @intCast(col - d.left)), a.p.code.y + @as(i32, @intCast(p.y - d.skip)) };
+    }
+    return null;
 }
 
 /// Room for a box of this size next to a spot in the text.
 fn beside(a: *App, at: [2]i32, w: f32, h: f32, above: bool) Rect {
     const W = @as(f32, @floatFromInt(a.t.cols)) * a.t.cw;
     const H = @as(f32, @floatFromInt(a.t.rows)) * a.t.ch;
-    const x = a.text.x + @as(f32, @floatFromInt(at[0])) * a.text.cw;
-    const y = a.text.y + @as(f32, @floatFromInt(at[1])) * a.text.ch;
+    const x = a.p.text.x + @as(f32, @floatFromInt(at[0])) * a.p.text.cw;
+    const y = a.p.text.y + @as(f32, @floatFromInt(at[1])) * a.p.text.ch;
     const up = y - h - 4;
-    const down = y + a.text.ch + 4;
+    const down = y + a.p.text.ch + 4;
     const over = if (above) up >= 0 or down + h > H else down + h > H and up >= 0;
-    return .{ .x = @round(std.math.clamp(x - a.text.cw, 4, @max(W - w - 4, 4))), .y = @round(std.math.clamp(if (over) up else down, 2, @max(H - h - 2, 2))), .w = w, .h = h };
+    return .{ .x = @round(std.math.clamp(x - a.p.text.cw, 4, @max(W - w - 4, 4))), .y = @round(std.math.clamp(if (over) up else down, 2, @max(H - h - 2, 2))), .w = w, .h = h };
 }
 
 fn drawCard(a: *App) void {
@@ -2252,20 +2512,25 @@ fn drawCard(a: *App) void {
     const H = @as(f32, @floatFromInt(a.t.rows)) * a.t.ch;
     // As wide as the text needs, within reason.
     const most = @min(660 * u, W - 8 - 2 * pad);
-    var widest: f32 = 0;
-    var it = std.mem.splitScalar(u8, c.text, '\n');
-    while (it.next()) |l| widest = @max(widest, a.g.width(.code, window.textSize(a), l[0..@min(l.len, 400)]));
-    for (d.diags.items) |x| if (x.lo <= c.hi and x.hi >= c.lo) {
-        var lines = std.mem.splitScalar(u8, x.text, '\n');
-        while (lines.next()) |l| widest = @max(widest, a.g.width(.ui, window.textSize(a), l) + 26 * u + a.g.width(.ui, window.textSize(a) * 0.86, x.source));
-    };
-    const w = @round(std.math.clamp(widest + 4, 160 * u, most));
-    var flow: Flow = .{ .a = a, .r = .{ .x = 0, .y = 0, .w = w, .h = 0 }, .y = 0, .size = window.textSize(a), .dry = true, .fg = f.pop.mix(f.fg, 0.88), .dim = f.dim };
+    var flow: Flow = .{ .a = a, .r = .{ .x = 0, .y = 0, .w = most, .h = 0 }, .y = 0, .size = window.textSize(a), .dry = true, .fg = f.pop.mix(f.fg, 0.88), .dim = f.dim };
+    cardBody(&flow, d, c);
+    const w = @min(@ceil(flow.far) + 1, most);
+    flow.r.w = w;
+    flow.y = 0;
     cardBody(&flow, d, c);
     const full = flow.y;
     if (full < 1) return;
     const h = @round(@min(full + 2 * pad * 0.8, H * 0.45));
-    const box = beside(a, at, w + 2 * pad, h, true);
+    // Right at the word, above it if there is room, as in Zed.
+    var before: usize = 0;
+    for (d.hints.items) |x| if (x.pos == c.lo) {
+        before += x.width;
+    };
+    const word_x = a.p.text.x + @as(f32, @floatFromInt(at[0] + @as(i32, @intCast(before)))) * a.p.text.cw;
+    const word_y = a.p.text.y + @as(f32, @floatFromInt(at[1])) * a.p.text.ch;
+    const view = a.px(a.p.box);
+    const under = word_y - h < view.y;
+    const box: Rect = .{ .x = @round(std.math.clamp(word_x, 4, @max(W - w - 2 * pad - 8, 4))), .y = @round(if (under) @min(word_y + a.p.text.ch, @max(H - h - 2, 2)) else word_y - h), .w = w + 2 * pad, .h = h };
     st.card_box = box;
     a.g.surface(a, box, 8 * u);
     a.g.hit(box, .{ .intel = .card });
@@ -2292,10 +2557,13 @@ fn cardBody(f: *Flow, d: *Doc, c: *const Card) void {
         const sw = a.g.width(.ui, f.size * 0.86, x.source);
         if (!f.dry) _ = a.g.text(a, .ui, f.size * 0.86, .{ .x = f.r.right() - sw - 1, .y = f.y, .w = sw + 2, .h = f.size * 1.55 }, .left, f.dim, x.source);
         const r = f.r;
+        const far = f.far;
+        f.far = 0;
         f.r = .{ .x = r.x + 24 * u, .y = r.y, .w = r.w - 34 * u - sw, .h = r.h };
         var it = std.mem.splitScalar(u8, x.text, '\n');
         while (it.next()) |l| if (l.len > 0) f.prose(l, 0, .ui);
         f.r = r;
+        f.far = @max(far, f.far + 10 * u + sw + 1);
         f.y += f.size * 0.3;
     }
     if (std.mem.trim(u8, c.text, " \n").len == 0) return;
@@ -2671,7 +2939,7 @@ fn drawMenu(a: *App) void {
     const gap = 6 * u;
     const row = @round(28 * u);
     var h = 44 * u + 46 * u;
-    h += if (list.len == 0) 54 * u else (card + gap) * @as(f32, @floatFromInt(list.len));
+    h += if (list.len == 0) (if (lack.len > 0) 0 else 54 * u) else (card + gap) * @as(f32, @floatFromInt(list.len));
     if (lack.len > 0) h += 26 * u + row * @as(f32, @floatFromInt(lack.len));
     h = @round(@min(h, H - 8 * u));
     const w = @round(@min(440 * u, W - 2 * a.t.cw));
@@ -2684,7 +2952,7 @@ fn drawMenu(a: *App) void {
     var y = box.y + 42 * u;
     const foot = box.bottom() - 40 * u;
     a.g.clip = .{ .x = box.x, .y = y, .w = box.w, .h = foot - y };
-    if (list.len == 0) {
+    if (list.len == 0 and lack.len == 0) {
         _ = a.g.text(a, .ui, size, .{ .x = in.x + 4 * u, .y = y + 4 * u, .w = in.w - 8 * u, .h = 36 * u }, .left, quiet, if (a.set.lsp) "None is needed for the open files" else "Turned off in the settings");
         y += 54 * u;
     }
@@ -2722,10 +2990,10 @@ fn drawMenu(a: *App) void {
         }
     }
     if (lack.len > 0) {
-        _ = a.g.text(a, .ui, small, .{ .x = in.x + 4 * u, .y = y, .w = in.w, .h = 24 * u }, .left, quiet, "Not installed");
+        _ = a.g.text(a, .ui, small, .{ .x = in.x + 4 * u, .y = y, .w = in.w, .h = 24 * u }, .left, quiet, "Not found in PATH or among Zed's servers");
         y += 26 * u;
         for (lack) |k| {
-            a.g.sym(a, .download, .{ .x = in.x + 8 * u, .y = y, .w = 18 * u, .h = row }, 15 * u, quiet);
+            a.g.shape(.{ .x = in.x + 13 * u, .y = @round(y + row / 2 - 4 * u), .w = 8 * u, .h = 8 * u }, 4 * u, f.warn);
             const nw = a.g.text(a, .ui, size, .{ .x = in.x + 32 * u, .y = y, .w = in.w * 0.6, .h = row }, .left, f.pop.mix(f.fg, 0.8), k.name);
             _ = a.g.text(a, .ui, small, .{ .x = in.x + 44 * u + nw, .y = y, .w = in.w - nw - 50 * u, .h = row }, .right, quiet, std.mem.join(a.frame.allocator(), ", ", k.langs) catch "");
             y += row;
@@ -2781,7 +3049,7 @@ fn plainCard(a: *App) void {
     var out: std.ArrayList(Line) = .empty;
     const room: usize = @min(a.t.cols -| 6, 76);
     for (d.diags.items) |x| if (x.lo <= c.hi and x.hi >= c.lo) wrap(al, &out, x.text, levelColor(a, x.level), room);
-    var it = std.mem.splitScalar(u8, std.mem.trim(u8, c.text, "\n "), '\n');
+    var it = std.mem.splitScalar(u8, plainTables(al, std.mem.trim(u8, c.text, "\n ")), '\n');
     while (it.next()) |l| if (!std.mem.startsWith(u8, l, "```")) wrap(al, &out, l, a.th.fg, room);
     if (out.items.len == 0) return;
     const skip: usize = @min(@as(usize, @intFromFloat(c.scroll / a.t.ch)), out.items.len - 1);
@@ -2792,6 +3060,41 @@ fn plainCard(a: *App) void {
     a.intel.card_box = a.px(b);
     a.hit(b, .{ .intel = .card });
     for (out.items[skip..][0..n], 0..) |l, i| _ = a.put(b.x + 2, b.y + @as(i32, @intCast(i)), b.w - 3, l[1], l[0]);
+}
+/// Tables with their columns in line.
+fn plainTables(al: Allocator, s: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, s, '\n');
+    while (it.next()) |l0| {
+        if (!std.mem.startsWith(u8, l0, "|") or !Flow.ruled(it.rest())) {
+            out.print(al, "{s}\n", .{l0}) catch return s;
+            continue;
+        }
+        var list: std.ArrayList([]const u8) = .empty;
+        list.append(al, l0) catch return s;
+        _ = it.next();
+        while (it.peek()) |l| {
+            if (!std.mem.startsWith(u8, l, "|")) break;
+            list.append(al, l) catch return s;
+            _ = it.next();
+        }
+        var wide: [Flow.most_columns]usize = @splat(0);
+        var c: [Flow.most_columns][]const u8 = undefined;
+        for (list.items) |l| for (c[0..Flow.cells(l, &c)], 0..) |x, k| {
+            wide[k] = @max(wide[k], @as(usize, @intCast(term.width(x))));
+        };
+        for (list.items) |l| {
+            const n = Flow.cells(l, &c);
+            for (c[0..n], 0..) |x, k| {
+                out.appendSlice(al, x) catch return s;
+                if (k + 1 == n) break;
+                out.appendNTimes(al, ' ', wide[k] - @as(usize, @intCast(term.width(x)))) catch return s;
+                out.appendSlice(al, " │ ") catch return s;
+            }
+            out.append(al, '\n') catch return s;
+        }
+    }
+    return std.mem.trimEnd(u8, out.items, "\n");
 }
 fn wrap(al: Allocator, out: anytype, s: []const u8, color: Color, room: usize) void {
     var it = std.mem.splitScalar(u8, s, '\n');
