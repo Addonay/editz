@@ -21,8 +21,8 @@ zig build -Doptimize=ReleaseFast     # uses LLVM, see below
 ```
 
 Release builds use LLVM, as Zig does by default: the self-hosted backend's output was
-10 to 70 times slower on a 4 GB file. The file is about 19 MB, of which 16 are debug
-information; `strip zig-out/bin/editz` leaves 3.6 MB.
+10 to 70 times slower on a 4 GB file. They leave out debug information, which would
+make them 19 MB instead of 3.3.
 
 ## Keys
 
