@@ -1,9 +1,17 @@
-# editz
+<h1 align="center">editz</h1>
 
-A text editor for the terminal. The code is ordinary terminal text in your own
-font; panels, highlights, the minimap and shadows are images drawn under it with
-the kitty graphics protocol. Terminals without that protocol get the same layout
-in plain cells (`--no-graphics` forces it). Linux, Zig 0.17.1, no dependencies.
+<p align="center">A text editor for the terminal, with the looks of a desktop app.</p>
+
+<p align="center">
+  <img alt="version 0.0.1" src="https://img.shields.io/badge/version-0.0.1-blue">
+  <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
+  <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
+  <img alt="no dependencies" src="https://img.shields.io/badge/dependencies-none-brightgreen">
+</p>
+
+The code is ordinary terminal text in your own font; panels, highlights, the minimap
+and shadows are images drawn under it with the kitty graphics protocol. Terminals
+without that protocol get the same layout in plain cells (`--no-graphics` forces it).
 
 ```sh
 zig build run -- src/main.zig:40     # a file, at a line
@@ -12,15 +20,16 @@ zig build test
 zig build -Doptimize=ReleaseFast     # uses LLVM, see below
 ```
 
-Release builds use LLVM by default, because the self-hosted backend's output was
-10 to 70 times slower on a 4 GB file. `-Dllvm=false` turns that off.
+Release builds use LLVM, as Zig does by default: the self-hosted backend's output was
+10 to 70 times slower on a 4 GB file. The file is about 19 MB, of which 16 are debug
+information; `strip zig-out/bin/editz` leaves 3.6 MB.
 
 ## Keys
 
 `Ctrl+P` or `F1` lists every command with its key. All of them can be changed
 under Settings, Keymap.
 
-| | |
+| Keys | What they do |
 |---|---|
 | `Ctrl+P` | commands |
 | `Ctrl+E` / `Ctrl+R` / `Ctrl+G` | open a file / a project / go to line |
@@ -49,12 +58,14 @@ under Settings, Keymap.
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` | fold / unfold |
 | `Alt+Z` / `Alt+Shift+G` / `Alt+Shift+C` | restore committed text / commit / branches |
 | `Alt+=`, `Alt+-`, `Alt+0` | code bigger, smaller, the terminal's size |
+| `Alt`+drag, or drag with the middle button | select a block, with a cursor on each line |
 | `Alt+N` / `Alt+Shift+N` | new file / folder in the sidebar's folder |
 | `Alt+/` / `Alt+Shift+/` / `Ctrl+.` | suggestions / parameters / code actions |
 | `Ctrl+Space` / `Ctrl+Shift+Space` / `Alt+R` | run this file / the project / show the output |
 | `Alt+O` (or `Ctrl+Shift+O`) / `Ctrl+T` | go to a symbol in the file / in the project |
 | ``Ctrl+` `` or `Ctrl+Tab` | recent tabs; letting go of `Ctrl` chooses |
 | `Ctrl+Shift+V` or `Alt+Shift+V` | preview Markdown, HTML and pictures, and back |
+| `Ctrl+K` `V` | the preview beside the text; both scroll together |
 | `Alt+V` | a table or notebook as text, and back |
 
 One click on a file in the sidebar shows it and keeps the keyboard in the sidebar,
@@ -65,9 +76,20 @@ With the sidebar focused, `Ctrl+N` names a new file right there, in the selected
 folder, or in the project's own folder when nothing is selected; end the name with `/` for a folder. Anywhere else it opens an untitled
 file.
 
-The sidebar also changes sides when you drag its header or use its button in the
+The sidebar also changes sides when you drag the project's row at its top or use its button in the
 status bar; drag its edge to resize it. Right-click files, tabs, code, cells and tables for a menu; in
 the sidebar `F2` renames and `Delete` moves to the trash.
+
+Drag a file or folder onto another folder to move it; a closed folder opens when you wait over it.
+Moving and renaming also update the imports that lead there, and the moved file's own: paths in
+JavaScript, TypeScript, CSS, HTML, Vue, Svelte, Astro, Markdown, Zig and C, names from the `paths` of a
+`tsconfig.json`, and Python modules. Open files that were saved are saved again; those with unsaved
+changes are only edited. `Ctrl+Z` in the sidebar takes a move back, and a setting turns the updates off.
+
+Without an open file, a view shows how the project is doing: its branch and last commit, the
+commits of the last year, the files you looked at last and what is not committed yet. `1` to
+`5` open a recent file where you left it, the arrows and `Enter` choose any row, and typing
+anything else looks for a file.
 
 ## Splits and folding
 
@@ -83,6 +105,14 @@ Every view scrolls with the wheel or a touchpad. What is wider than its place
 (code, diffs, tables, notebook cells and their outputs) also moves sideways: with a
 sideways wheel or touchpad, `Shift` and the wheel, or the bar at its bottom. All
 scrollbars can be dragged.
+
+## Git history, stashes and amending
+
+"History of this file" in the command palette, or in the menu of a file or tab, lists the commits that
+changed it, also from before it was renamed. `Enter` shows what a commit did to it, and `Escape` then the
+whole text of that version. "Stash all changes" puts everything aside, new files too; "List stashes"
+brings them back, looks at them or deletes them. The `Amend` button beside the commit button changes the
+last commit: its message, and whatever is staged.
 
 ## Running
 
@@ -118,7 +148,8 @@ HTML output shows its text, lists and tables, without styles or scripts.
 
 ## Syntax colours
 
-The colours come from editz itself (`src/syntax.zig`), with no library and no grammar files.
+The colours come from editz itself, with no library. Every language is a small file in
+`src/syntax/languages/`; to add one, write its file and name it in `src/syntax/syntax.zig`.
 Zig, Rust, C and C++, Python, JavaScript and TypeScript with JSX, HTML, CSS, Svelte, JSON,
 TOML, YAML, shell and Markdown are read with care: strings with code inside, regular
 expressions, tags in code, texts over many lines. Go, SQL, Lua, Java, Ruby, Vue, Astro and some
@@ -127,9 +158,17 @@ its own language.
 
 ## Previews
 
-Markdown is read by the rules of CommonMark (`src/markdown.zig`), with GitHub's tables, task
+Markdown is read by the rules of CommonMark (`src/preview/markdown.zig`), with GitHub's tables, task
 lists, alerts (`> [!NOTE]`) and footnotes, and `==marked==` text. Equations are shown as they
 are written.
+
+A preview opens at the line where you were, and `Escape` goes back to the text at what you were
+reading. Drag to select, double-click for a word, click three times for a paragraph, and `Ctrl+C`
+copies. `Ctrl+F` searches the page. Long lines of code scroll sideways, with `Shift` and the wheel
+or the bar below them, and the button in the corner copies all of the code.
+
+`Ctrl+K` `V` shows the preview to the right of the text. It changes as you type, and each side
+follows when you scroll the other. The same keys close it.
 
 PDF files show all their pages below each other. The arrows left and right go from page to
 page, `Alt+=`, `Alt+-` and `Alt+0` (or `Ctrl` and the wheel) zoom, and `Alt+Shift+0`
@@ -138,7 +177,10 @@ fits the width again. They are drawn by `pdftoppm` and
 
 SVG, JPEG, WebP, GIF and other pictures are turned into PNG by ImageMagick
 (`magick`); without it only PNG and plain SVG files show. Pictures and badges
-from the network are never fetched; their description stands in.
+from the web are loaded by `curl` when a preview shows them, without cookies or anything
+about you or the page; their servers still see your address, as with a browser. Turn off "Load pictures from the web" in the settings
+to see their descriptions instead. Notebooks never load them. Pages that name another picture for a dark
+background get the one that fits the theme.
 
 ## Settings and themes
 
@@ -192,6 +234,24 @@ so you can keep typing.
 
 If the editor is told to quit (SIGTERM, closed terminal), unsaved work goes to
 `~/.local/state/editz/rescued/`.
+
+## Where things are
+
+| Folder in `src/` | What is in it |
+|---|---|
+| `ui/` | the editor itself: commands, keys, mouse, views, the sidebar, pickers, menus |
+| `screen/` | the terminal, drawing, fonts, icons and themes |
+| `text/` | text, cursors, undo, folding, searching, saving |
+| `syntax/` | colours, with a file for each language in `languages/` |
+| `lsp/` | language servers: errors, completions, documentation, jumps |
+| `git/` | what git knows, and how it is shown |
+| `project/` | the files of a project, recent projects, running code |
+| `preview/` | Markdown, HTML, PDF, pictures and tables |
+| `notebook/` | Jupyter notebooks and their Python process |
+| `settings/` | settings and their window |
+
+`App` in `ui/ui.zig` and `Doc` in `text/doc.zig` take in functions from the files around them;
+the list is at the end of each.
 
 ## Not there
 

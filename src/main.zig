@@ -1,7 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
-const term = @import("term.zig");
-const ui = @import("ui.zig");
+const term = @import("screen/term.zig");
+const ui = @import("ui/ui.zig");
 
 pub const panic = std.debug.FullPanic(onPanic);
 
@@ -74,7 +74,7 @@ pub fn main(init: std.process.Init) !void {
         const dir = if (cwd.statFile(io, full, .{})) |st| st.kind == .directory else |_| false;
         if (dir) root = full else try targets.append(arena, .{ .path = full, .line = t.line, .col = t.col });
     }
-    const files = @import("files.zig");
+    const files = @import("project/files.zig");
     // A file from elsewhere brings its own folder along.
     if (root == null and targets.items.len > 0 and files.relative(here, targets.items[0].path) == null) root = std.fs.path.dirname(targets.items[0].path);
 

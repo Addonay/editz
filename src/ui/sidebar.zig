@@ -1,0 +1,148 @@
+//! The tree of files beside the code.
+const std = @import("std");
+const canvas = @import("../screen/canvas.zig");
+const intel = @import("../lsp/intel.zig");
+const changes = @import("../git/changes.zig");
+const Rect = canvas.Rect;
+
+const App = @import("ui.zig").App;
+const BarId = @import("ui.zig").BarId;
+const Box = @import("ui.zig").Box;
+
+pub fn drawSide(a: *App, b: Box) void {
+    const r = a.toEdge(b);
+    if (!std.meta.eql(a.th.card, a.th.bg)) a.shape(.card, r, @splat(0), a.th.card);
+    a.shape(.card, .{ .x = if (a.set.side_right) r.x else r.right() - 1, .y = r.y, .w = 1, .h = r.h }, @splat(0), a.th.border);
+    a.hit(b, .side_head);
+    if (!a.set.git or a.git.state != .ready) a.side = .files;
+    const focused = a.focus == .tree;
+    if (a.side == .git) {
+        _ = a.t.put(b.x + 1, b.y, b.w - 2, .{ .fg = a.th.fg, .bold = true }, "Changes");
+        const list: Box = .{ .x = b.x, .y = b.y + 1, .w = b.w, .h = b.h - 1 };
+        changes.draw(a, list);
+        a.sideEdge(b);
+        const seen = a.changes.seen;
+        a.sideBar(.git, .{ .x = list.x, .y = list.y, .w = list.w, .h = @min(@as(i32, @intCast(seen[1])), list.h) }, a.changes.top, seen[0], seen[1]);
+        return;
+    }
+    const list = b;
+    const h: usize = @intCast(@max(list.h, 1));
+    const rows = a.tree.rows.len;
+    // Where a name is being typed: an extra row, or over the old name.
+    var typing: ?usize = null;
+    var depth: u16 = 0;
+    var extra = false;
+    if (a.naming) |q| {
+        extra = q.kind != .move;
+        typing = for (a.tree.rows, 0..) |x, i| {
+            if (!std.mem.eql(u8, x.path, a.menu.path)) continue;
+            depth = x.depth + @intFromBool(extra);
+            break i + @intFromBool(extra);
+        } else null;
+        // A file comes after the folders, where it will be.
+        if (typing) |*at| if (q.kind == .new_file) while (at.* < rows) : (at.* += 1) {
+            const x = a.tree.rows[at.*];
+            if (x.depth < depth or (x.depth == depth and !x.dir)) break;
+        };
+        if (typing == null) a.unname();
+    }
+    if (typing == null) extra = false;
+    const n = rows + @intFromBool(extra);
+    if (!a.saw_row or (typing != null and !a.naming.?.seen)) {
+        // Nothing is selected when the row is past the end.
+        const at = typing orelse if (a.row < rows) a.row else a.row_top;
+        if (at < a.row_top) a.row_top = at;
+        if (at >= a.row_top + h) a.row_top = at + 1 - h;
+        a.saw_row = true;
+        if (a.naming) |*q| q.seen = true;
+    }
+    a.row_top = @min(a.row_top, n -| h);
+    const open: ?[]const u8 = if (a.file()) |d| d.path else null;
+    for (a.row_top..@min(n, a.row_top + h), 0..) |v, y| {
+        const line: Box = .{ .x = list.x, .y = list.y + @as(i32, @intCast(y)), .w = list.w, .h = 1 };
+        const p = a.toEdge(line);
+        if (typing == v) {
+            a.drawName(line, depth);
+            continue;
+        }
+        const i = if (extra and v > typing.?) v - 1 else v;
+        var e = a.tree.rows[i];
+        const mark = if (a.set.git and a.set.git_status) a.git.markOf(e.path, e.dir) else .none;
+        if (mark == .ignored) e.quiet = true;
+        const current = open != null and std.mem.eql(u8, open.?, e.path);
+        if (current) a.shape(.tree, if (focused and i == a.row) a.px(line) else p, @splat(0), a.th.active) else if (a.hovered(.{ .row = i })) a.shape(.tree, p, @splat(0), a.th.hover);
+        if (focused and i == a.row) a.ring(line);
+        var x = a.indentRow(line, e.depth);
+        const end = line.x + line.w - 1;
+        if (a.showIcons()) {
+            a.icon(.tree, x, line.y, e.name, if (e.dir) e.open else null, e.quiet);
+            x += 3;
+        } else if (e.dir) {
+            // Without pictures only this tells a folder.
+            x += a.put(x, line.y, 1, a.th.faint, if (e.open) "▾" else "▸") + 1;
+        } else x += 2;
+        const changed = for (a.docs.items) |d| {
+            if (d.dirty() and d.path != null and std.mem.eql(u8, d.path.?, e.path)) break true;
+        } else false;
+        const bad = if (e.dir) 0 else intel.worst(a, e.path);
+        _ = a.put(x, line.y, end - x, if (bad > 0) intel.levelColor(a, bad) else if (changed) a.th.warn else if (changes.nameColor(a, e.path, e.dir)) |q| q else if (current) a.th.fg else if (e.quiet) a.th.tree.ignored else a.th.tree.name, e.name);
+        a.hit(line, .{ .row = i });
+    }
+    a.sideEdge(b);
+    a.sideBar(.tree, list, a.row_top, n, h);
+}
+/// Over the edge that resizes the sidebar, only the inner half is the bar.
+pub fn sideBar(a: *App, of: @FieldType(BarId, "of"), list: Box, top: usize, n: usize, h: usize) void {
+    if (n <= h or (!a.set.side_right and !a.t.graphics)) return;
+    const area = a.px(list);
+    const cw = a.t.cw;
+    a.addBar(.{ .of = of }, .{ .x = area.right() - cw, .y = area.y, .w = if (a.set.side_right) cw else cw * 0.6, .h = area.h }, false, top, n - h, @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(n)));
+}
+
+/// Where the contents of a row start.
+pub fn indentRow(_: *App, line: Box, depth: u16) i32 {
+    return line.x + 1 + @min(@as(i32, depth) * 2, @divFloor(line.w, 2));
+}
+
+/// Around the row in the sidebar that has the keyboard.
+pub fn ring(a: *App, line: Box) void {
+    var r = a.px(line);
+    if (line.x + line.w >= a.t.cols) {
+        // Also over what is left of the window beside the last column.
+        const left = a.t.wide - r.right();
+        if (left > 0 and left < a.t.cw) r.w += left;
+    }
+    if (!a.t.graphics) return a.shape(.tree, r, @splat(0), a.th.card.mix(a.th.tree.ring, 0.45));
+    const t = @max(@round(a.u()), 1);
+    for ([_]Rect{
+        .{ .x = r.x, .y = r.y, .w = r.w, .h = t },
+        .{ .x = r.x, .y = r.bottom() - t, .w = r.w, .h = t },
+        .{ .x = r.x, .y = r.y, .w = t, .h = r.h },
+        // Thicker at the end, as in Zed.
+        .{ .x = r.right() - 2 * t, .y = r.y, .w = 2 * t, .h = r.h },
+    }) |q| a.shape(.tree, q, @splat(0), a.th.tree.ring);
+}
+
+/// The row where a file or folder gets its name.
+pub fn drawName(a: *App, line: Box, depth: u16) void {
+    const s = std.mem.trim(u8, a.name_in.buf.items, " ");
+    const dir = a.naming.?.dir or std.mem.endsWith(u8, s, "/");
+    var x = a.indentRow(line, depth);
+    a.ring(line);
+    if (a.showIcons()) {
+        a.icon(.tree, x, line.y, std.fs.path.basename(s), if (dir) false else null, false);
+        x += 3;
+    } else x += 2;
+    a.fieldText(.tree, .{ .x = x, .y = line.y, .w = line.x + line.w - x - 1, .h = 1 }, &a.name_in, true);
+    a.hit(line, .name_field);
+}
+
+pub fn sideEdge(a: *App, b: Box) void {
+    const k = a.u();
+    const edge: Box = .{ .x = if (a.set.side_right) b.x else b.x + b.w - 1, .y = b.y, .w = 1, .h = b.h };
+    a.hit(edge, .side_edge);
+    if (a.hovered(.side_edge) or a.drag == .edge) {
+        const er = a.px(edge);
+        a.shape(.tree, .{ .x = if (a.set.side_right) er.x else er.right() - k, .y = er.y + 6 * k, .w = k, .h = er.h - 12 * k }, @splat(k), a.th.accent);
+    }
+}
