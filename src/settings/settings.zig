@@ -18,6 +18,7 @@ pub const Settings = struct {
     code_size: i32 = 0,
     ui_weight: i32 = 400,
     code_weight: i32 = 400,
+    ligatures: bool = true,
     line_height: enum { comfortable, standard, custom } = .comfortable,
     line_height_custom: i32 = 150,
 
@@ -200,6 +201,7 @@ pub const infos = [_]Info{
     .{ .field = "ui_size", .page = .appearance, .section = "UI font", .title = "Font size", .about = "In pixels; independent of the terminal's own size", .max = 48, .zero = "Auto" },
     .{ .field = "ui_weight", .page = .appearance, .section = "UI font", .title = "Font weight", .about = "From 100 for thin to 900 for black; 400 is regular", .min = 100, .max = 900, .step = 50 },
     .{ .field = "code_size", .page = .appearance, .section = "Code font", .title = "Font size", .about = "In pixels; automatic follows the terminal", .max = 72, .zero = "Auto" },
+    .{ .field = "ligatures", .page = .appearance, .section = "Code font", .title = "Ligatures", .about = "Draw -> and != as one sign, if the font can; in the terminal's own font, the terminal decides" },
     .{ .field = "code_weight", .page = .appearance, .section = "Code font", .title = "Font weight", .about = "From 100 for thin to 900 for black; 400 is regular", .min = 100, .max = 900, .step = 50 },
     .{ .field = "line_height", .page = .appearance, .section = "Code font", .title = "Line height", .about = "1.618, 1.3, or your own number; needs a font size", .labels = &.{ "Comfortable", "Standard", "Custom" } },
     .{ .field = "line_height_custom", .page = .appearance, .section = "Code font", .title = "Custom line height", .about = "Times the font size, at least 1.0", .min = 100, .max = 400, .step = 10, .scale = 100 },

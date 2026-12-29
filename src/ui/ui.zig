@@ -861,6 +861,8 @@ pub const App = struct {
     pub const closeGrid = @import("grid.zig").closeGrid;
     pub const flushGrid = @import("grid.zig").flushGrid;
     pub const paintStrip = @import("grid.zig").paintStrip;
+    pub const paintRuns = @import("grid.zig").paintRuns;
+    pub const under = @import("grid.zig").under;
     pub const zoom = @import("grid.zig").zoom;
 
     pub const draw = @import("frame.zig").draw;

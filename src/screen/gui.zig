@@ -111,6 +111,14 @@ pub const Gui = struct {
         return if (own.len > 0) own else if (g.zed.code_font.len > 0) g.zed.code_font else "monospace";
     }
 
+    const code_faces = [_]FaceName{ .code, .italic, .mono };
+    /// Draw ligatures in code from now on, or not.
+    pub fn setLigatures(g: *Gui, on: bool) void {
+        for (code_faces) |x| g.faces.getPtr(x).ligatures = on;
+        g.version += 1;
+        g.stale();
+    }
+
     pub fn loadFonts(g: *Gui, a: *App) void {
         for (&g.faces.values) |*f| {
             f.deinit();
@@ -118,6 +126,8 @@ pub const Gui = struct {
         }
         g.stale();
         g.version += 1;
+        for (code_faces) |x| g.faces.getPtr(x).code = true;
+        for (code_faces) |x| g.faces.getPtr(x).ligatures = a.set.ligatures;
         const al = a.frame.allocator();
         const strong = std.math.clamp(a.set.ui_weight + 250, 600, 900);
         const want = [_]struct { FaceName, []const u8, []const u8 }{

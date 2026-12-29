@@ -23,6 +23,7 @@ test {
     _ = @import("project/watch.zig");
     _ = @import("screen/canvas.zig");
     _ = @import("screen/gfx.zig");
+    _ = @import("screen/shape.zig");
     _ = @import("screen/icons.zig");
     _ = @import("screen/term.zig");
     _ = @import("screen/theme.zig");

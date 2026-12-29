@@ -1,6 +1,7 @@
 //! Text in any font and size, and SVG icons, drawn into pixels. Fonts and
 //! icons come from the user's disk, so every offset in them is checked.
 const std = @import("std");
+const shape = @import("shape.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const canvas = @import("canvas.zig");
@@ -204,6 +205,9 @@ pub const Font = struct {
     hmtx: usize = 0,
     cmap: usize = 0,
     wide_cmap: bool = false,
+    /// Its rules for ligatures, if any.
+    gsub: usize = 0,
+    shaper: ?shape.Shaper = null,
     long_loca: bool = false,
     metrics: usize = 1,
     glyphs: usize = 0,
@@ -226,6 +230,7 @@ pub const Font = struct {
             if (std.mem.eql(u8, tag, "loca")) f.loca = off;
             if (std.mem.eql(u8, tag, "hmtx")) f.hmtx = off;
             if (std.mem.eql(u8, tag, "hhea")) hhea = off;
+            if (std.mem.eql(u8, tag, "GSUB")) f.gsub = off;
             if (std.mem.eql(u8, tag, "maxp")) f.glyphs = f.word(off + 4);
             if (std.mem.eql(u8, tag, "head")) {
                 f.em = @floatFromInt(@max(f.word(off + 18), 1));
@@ -407,6 +412,12 @@ pub const Face = struct {
     fonts: std.ArrayList(Font) = .empty,
     cache: std.AutoHashMapUnmanaged(Key, Mask) = .empty,
     path: Path,
+    /// Fonts for code: whether their ligatures can be used, and whether they are.
+    code: bool = false,
+    ligatures: bool = false,
+    items: shape.Items = .empty,
+    /// Runs that were shaped before; pages draw the same ones many times.
+    runs: std.AutoHashMapUnmanaged(u64, []shape.Item) = .empty,
 
     const Key = struct { font: u8, glyph: u32, size: u16, shift: u8 };
 
@@ -416,9 +427,20 @@ pub const Face = struct {
     pub fn deinit(f: *Face) void {
         f.forget();
         f.cache.deinit(f.gpa);
-        for (f.fonts.items) |x| f.gpa.free(x.data);
+        f.forgetRuns();
+        f.runs.deinit(f.gpa);
+        f.items.deinit(f.gpa);
+        for (f.fonts.items) |*x| {
+            if (x.shaper) |*q| q.deinit(f.gpa);
+            f.gpa.free(x.data);
+        }
         f.fonts.deinit(f.gpa);
         f.path.deinit();
+    }
+    fn forgetRuns(f: *Face) void {
+        var it = f.runs.valueIterator();
+        while (it.next()) |x| f.gpa.free(x.*);
+        f.runs.clearRetainingCapacity();
     }
     fn forget(f: *Face) void {
         var it = f.cache.valueIterator();
@@ -429,7 +451,10 @@ pub const Face = struct {
     pub fn add(f: *Face, io: Io, file: []const u8) !void {
         const data = try Io.Dir.cwd().readFileAlloc(io, file, f.gpa, .limited(64 << 20));
         errdefer f.gpa.free(data);
-        try f.fonts.append(f.gpa, try .init(data));
+        var font: Font = try .init(data);
+        try f.fonts.ensureUnusedCapacity(f.gpa, 1);
+        if (f.code and font.gsub != 0) font.shaper = try .init(f.gpa, data, font.gsub, font.glyphs);
+        f.fonts.appendAssumeCapacity(font);
     }
 
     fn find(f: *const Face, cp: u21) struct { usize, usize } {
@@ -477,20 +502,80 @@ pub const Face = struct {
         if (f.fonts.items.len == 0) return x;
         var pen = x;
         var it = chars(s);
+        if (!f.ligatures or s.len < 2) {
+            while (it.next()) |cp| {
+                const i, const g = f.find(cp);
+                if (cp != ' ') f.one(c, i, g, size, pen, y, color, clip);
+                pen += f.fonts.items[i].advance(g) * size;
+            }
+            return pen;
+        }
+        // Characters of one font, each with its own place.
+        var glyphs: [run_max]u16 = undefined;
+        var places: [run_max]f32 = undefined;
+        var n: usize = 0;
+        var font: usize = 0;
         while (it.next()) |cp| {
             const i, const g = f.find(cp);
-            const font = &f.fonts.items[i];
-            const step = font.advance(g) * size;
-            if (cp != ' ' and pen < clip.right() and pen + 2 * step >= clip.x) {
-                const quarter = @floor(pen * 4 + 0.5);
-                const whole = @floor(quarter / 4);
-                const shift: u8 = @intFromFloat(quarter - whole * 4);
-                if (f.get(font, .{ .font = @intCast(i), .glyph = @intCast(g), .size = @intFromFloat(std.math.clamp(size * 16, 1, 60_000)), .shift = shift })) |m|
-                    stamp(c, m, @intFromFloat(whole), @intFromFloat(@round(y)), color, clip);
+            if (n == run_max or n > 0 and i != font) {
+                f.drawRun(c, font, glyphs[0..n], places[0..n], size, y, color, clip);
+                n = 0;
             }
-            pen += step;
+            font = i;
+            glyphs[n] = @truncate(g);
+            places[n] = pen;
+            n += 1;
+            pen += f.fonts.items[i].advance(g) * size;
         }
+        if (n > 0) f.drawRun(c, font, glyphs[0..n], places[0..n], size, y, color, clip);
         return pen;
+    }
+    fn drawRun(f: *Face, c: *Canvas, font: usize, glyphs: []const u16, places: []const f32, size: f32, y: f32, color: Color, clip: Rect) void {
+        var last: ?u16 = null;
+        var x: f32 = 0;
+        for (f.shaped(font, glyphs)) |q| {
+            if (last != q.at) x = places[q.at];
+            last = q.at;
+            f.one(c, font, q.glyph, size, x, y, color, clip);
+            x += f.fonts.items[font].advance(q.glyph) * size;
+        }
+    }
+
+    pub const run_max = 256;
+    /// The font and the glyph for a character.
+    pub fn glyphOf(f: *const Face, cp: u21) struct { usize, usize } {
+        return f.find(cp);
+    }
+    /// What becomes of glyphs beside each other. It is good until the next
+    /// call.
+    pub fn shaped(f: *Face, font: usize, glyphs: []const u16) []const shape.Item {
+        const own = if (f.ligatures and glyphs.len > 1) if (f.fonts.items[font].shaper) |*x| x else null else null;
+        const key = std.hash.Wyhash.hash(font, std.mem.sliceAsBytes(glyphs));
+        if (own != null) if (f.runs.get(key)) |l| return l;
+        f.items.clearRetainingCapacity();
+        for (glyphs, 0..) |g, i| f.items.append(f.gpa, .{ .glyph = g, .at = @intCast(i) }) catch return &.{};
+        const q = own orelse return f.items.items;
+        q.apply(f.gpa, &f.items) catch return f.items.items;
+        if (f.runs.count() > 8000) f.forgetRuns();
+        const kept = f.gpa.dupe(shape.Item, f.items.items) catch return f.items.items;
+        f.runs.put(f.gpa, key, kept) catch {
+            f.gpa.free(kept);
+            return f.items.items;
+        };
+        return kept;
+    }
+    /// Draw one glyph.
+    pub fn one(f: *Face, c: *Canvas, i: usize, g: usize, size: f32, pen: f32, y: f32, color: Color, clip: Rect) void {
+        const font = &f.fonts.items[i];
+        const step = font.advance(g) * size;
+        // Ligatures can reach far to both sides of their own place.
+        const far = (if (f.ligatures) @as(f32, 5) else 2) * @max(step, size / 2);
+        if (pen - far >= clip.right() or pen + far < clip.x) return;
+        const quarter = @floor(pen * 4 + 0.5);
+        const whole = @floor(quarter / 4);
+        const shift: u8 = @intFromFloat(quarter - whole * 4);
+        if (f.get(font, .{ .font = @intCast(i), .glyph = @intCast(g), .size = @intFromFloat(std.math.clamp(size * 16, 1, 60_000)), .shift = shift })) |m|
+            stamp(c, m, @intFromFloat(whole), @intFromFloat(@round(y)), color, clip);
     }
 
     fn get(f: *Face, font: *const Font, k: Key) ?Mask {

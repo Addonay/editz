@@ -2,6 +2,7 @@
 const std = @import("std");
 const term = @import("../screen/term.zig");
 const gui = @import("../screen/gui.zig");
+const gfx = @import("../screen/gfx.zig");
 
 const App = @import("ui.zig").App;
 const Box = @import("ui.zig").Box;
@@ -81,6 +82,7 @@ pub fn flushGrid(a: *App) !void {
             var h: std.hash.Wyhash = .init(3);
             h.update(std.mem.asBytes(&[_]f32{ g.size, a.p.text.cw, a.p.text.ch }));
             h.update(std.mem.asBytes(&a.g.version));
+            h.update(&.{@intFromBool(a.set.ligatures)});
             for (cells[0..n]) |c| {
                 h.update(std.mem.asBytes(&[_]u32{ c.cp, c.mark }));
                 h.update(&.{ c.style.fg.r, c.style.fg.g, c.style.fg.b, @intFromBool(c.style.bold), @intFromBool(c.style.italic), @intFromBool(c.style.strike) });
@@ -122,6 +124,7 @@ pub fn paintStrip(a: *App, cells: []const term.Cell) !void {
     const slanted = a.g.faces.getPtr(.italic);
     const line = face.baseline(g.size, m.ch);
     const thick = @max(@round(g.size / 14), 1);
+    a.paintRuns(cells, face, slanted, line);
     for (cells, 0..) |c, i| {
         const x = @as(f32, @floatFromInt(i)) * m.cw;
         if (c.style.curl) |ink| {
@@ -132,16 +135,68 @@ pub fn paintStrip(a: *App, cells: []const term.Cell) !void {
             }
         }
         if (c.cp == 0 or c.cp == ' ') continue;
-        const f = if (c.style.italic and slanted.fonts.items.len > 0) slanted else face;
-        var buf: [8]u8 = undefined;
-        var n: usize = std.unicode.utf8Encode(c.cp, &buf) catch continue;
-        const cells_wide: f32 = @floatFromInt(@max(term.charWidth(c.cp), 1));
-        const pad = (cells_wide * m.cw - f.width(g.size, buf[0..n])) / 2;
-        if (c.mark != 0) n += std.unicode.utf8Encode(c.mark, buf[n..]) catch 0;
-        _ = f.draw(&g.paint, g.size, x + pad, line, c.style.fg, buf[0..n], gui.everywhere);
-        if (c.style.bold) _ = f.draw(&g.paint, g.size, x + pad + 0.5, line, c.style.fg, buf[0..n], gui.everywhere);
+        if (!plain(c)) {
+            const f = if (c.style.italic and slanted.fonts.items.len > 0) slanted else face;
+            var buf: [8]u8 = undefined;
+            var n: usize = std.unicode.utf8Encode(c.cp, &buf) catch continue;
+            const cells_wide: f32 = @floatFromInt(@max(term.charWidth(c.cp), 1));
+            const pad = (cells_wide * m.cw - f.width(g.size, buf[0..n])) / 2;
+            if (c.mark != 0) n += std.unicode.utf8Encode(c.mark, buf[n..]) catch 0;
+            _ = f.draw(&g.paint, g.size, x + pad, line, c.style.fg, buf[0..n], gui.everywhere);
+            if (c.style.bold) _ = f.draw(&g.paint, g.size, x + pad + 0.5, line, c.style.fg, buf[0..n], gui.everywhere);
+        }
         if (c.style.strike) g.paint.shape(.{ .rect = .{ .x = x, .y = line - @round(g.size * 0.28), .w = m.cw, .h = thick }, .color = c.style.fg }, 0, 0);
     }
+}
+
+/// One cell, one character: what ligatures can be made of.
+fn plain(c: term.Cell) bool {
+    return c.cp != 0 and c.mark == 0 and term.charWidth(c.cp) == 1;
+}
+/// Draw the plain cells, those beside each other in one go.
+pub fn paintRuns(a: *App, cells: []const term.Cell, face: *gfx.Face, slanted: *gfx.Face, line: f32) void {
+    const g = &a.p.grid;
+    const cw = a.p.text.cw;
+    var glyphs: [gfx.Face.run_max]u16 = undefined;
+    var i: usize = 0;
+    while (i < cells.len) {
+        if (!plain(cells[i])) {
+            i += 1;
+            continue;
+        }
+        const first = i;
+        const italic = cells[i].style.italic;
+        const f = if (italic and slanted.fonts.items.len > 0) slanted else face;
+        const font, _ = f.glyphOf(cells[i].cp);
+        while (i < cells.len and i - first < glyphs.len) : (i += 1) {
+            const c = cells[i];
+            if (!plain(c) or c.style.italic != italic) break;
+            // A block cursor shows the character that it is on.
+            if (i > first and (a.under(c) or a.under(cells[i - 1]))) break;
+            const from, const glyph = f.glyphOf(c.cp);
+            if (from != font) break;
+            glyphs[i - first] = @truncate(glyph);
+        }
+        var last: ?u16 = null;
+        var x: f32 = 0;
+        for (f.shaped(font, glyphs[0 .. i - first])) |q| {
+            const c = cells[first + q.at];
+            const step = f.fonts.items[font].advance(q.glyph) * g.size;
+            if (last != q.at) {
+                const own = f.fonts.items[font].advance(glyphs[q.at]) * g.size;
+                x = @as(f32, @floatFromInt(first + q.at)) * cw + (cw - own) / 2;
+            }
+            last = q.at;
+            defer x += step;
+            if (c.cp == ' ') continue;
+            f.one(&g.paint, font, q.glyph, g.size, x, line, c.style.fg, gui.everywhere);
+            if (c.style.bold) f.one(&g.paint, font, q.glyph, g.size, x + 0.5, line, c.style.fg, gui.everywhere);
+        }
+    }
+}
+/// Whether the block cursor is on this cell.
+pub fn under(a: *const App, c: term.Cell) bool {
+    return a.set.cursor == .block and std.meta.eql(c.style.fg, a.th.bg);
 }
 
 /// Change the size of code by a pixel, or back to automatic.

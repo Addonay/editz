@@ -200,7 +200,7 @@ terminal's transparency and blur still apply.
 Fonts, their sizes and weights, the line height and the icon theme follow your
 Zed settings, if there are any, until you choose others. Without them, code uses the terminal's font and size until you choose others.
 In a font of its own it is drawn
-as images, one per line, without ligatures; this needs a terminal on the same
+as images, one per line, with the ligatures of the font (the setting "Ligatures" turns them off); this needs a terminal on the same
 machine.
 
 `Ctrl+R` lists recent projects, then the folders next to them. Type a path that
