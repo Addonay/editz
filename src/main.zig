@@ -1,0 +1,111 @@
+const std = @import("std");
+const Io = std.Io;
+const term = @import("term.zig");
+const ui = @import("ui.zig");
+
+pub const panic = std.debug.FullPanic(onPanic);
+
+fn onPanic(msg: []const u8, addr: ?usize) noreturn {
+    term.restore();
+    std.debug.defaultPanic(msg, addr);
+}
+
+pub const debug = struct {
+    pub fn handleSegfault(addr: ?usize, name: []const u8, ctx: ?std.debug.CpuContextPtr) noreturn {
+        term.restore();
+        std.debug.defaultHandleSegfault(addr, name, ctx);
+    }
+};
+
+const help =
+    \\editz [options] [folder] [file[:line]]...
+    \\
+    \\A text editor for the terminal. Without a folder it works in the current one.
+    \\
+    \\      --no-graphics   Draw with characters only, as on terminals without
+    \\                      kitty graphics
+    \\  -h, --help          Show this
+    \\
+    \\Ctrl+P lists every command with its shortcut, Alt+, opens the settings.
+    \\
+;
+
+const Target = struct { path: []const u8, line: usize };
+
+/// `name:12` and `name:12:5`, unless a file is really called that.
+fn target(io: Io, arg: []const u8) Target {
+    if (Io.Dir.cwd().access(io, arg, .{})) |_| return .{ .path = arg, .line = 0 } else |_| {}
+    var path = arg;
+    var line: usize = 0;
+    for (0..2) |_| {
+        const i = std.mem.findScalarLast(u8, path, ':') orelse break;
+        line = std.fmt.parseInt(usize, path[i + 1 ..], 10) catch break;
+        path = path[0..i];
+    }
+    return .{ .path = path, .line = line };
+}
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const env = init.environ_map;
+    const args = (try init.minimal.args.toSlice(arena))[1..];
+    const cwd = Io.Dir.cwd();
+
+    var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+    const here = try arena.dupe(u8, buf[0..try cwd.realPath(io, &buf)]);
+    var root: ?[]const u8 = null;
+    var targets: std.ArrayList(Target) = .empty;
+    var graphics = true;
+    var options = true;
+    for (args) |arg| {
+        if (options and std.mem.startsWith(u8, arg, "-") and arg.len > 1) {
+            if (std.mem.eql(u8, arg, "--")) options = false //
+            else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return Io.File.stdout().writeStreamingAll(io, help) //
+            else if (std.mem.eql(u8, arg, "--no-graphics")) graphics = false //
+            else std.process.fatal("unknown option {s} (try --help)", .{arg});
+            continue;
+        }
+        const t = target(io, arg);
+        const full = if (cwd.realPathFile(io, t.path, &buf)) |n| try arena.dupe(u8, buf[0..n]) else |_| try std.fs.path.resolve(arena, &.{ here, t.path });
+        const dir = if (cwd.statFile(io, full, .{})) |st| st.kind == .directory else |_| false;
+        if (dir) root = full else try targets.append(arena, .{ .path = full, .line = t.line });
+    }
+    const files = @import("files.zig");
+    // A file from elsewhere brings its own folder along.
+    if (root == null and targets.items.len > 0 and files.relative(here, targets.items[0].path) == null) root = std.fs.path.dirname(targets.items[0].path);
+
+    if (!try Io.File.stdout().isTty(io) or !try Io.File.stdin().isTty(io)) std.process.fatal("editz needs a terminal", .{});
+
+    var t: term.Term = try .init(io, init.gpa);
+    defer t.deinit();
+    try t.probe();
+    if (!graphics or !t.graphics) t.useText();
+    const color = env.get("COLORTERM") orelse "";
+    t.truecolor = std.mem.eql(u8, color, "truecolor") or std.mem.eql(u8, color, "24bit") or t.graphics;
+    try t.enter();
+
+    const state: ?[]const u8 = if (env.get("XDG_STATE_HOME")) |d|
+        try std.fs.path.join(arena, &.{ d, "editz" })
+    else if (env.get("HOME")) |h|
+        try std.fs.path.join(arena, &.{ h, ".local/state/editz" })
+    else
+        null;
+    const config: ?[]const u8 = if (env.get("XDG_CONFIG_HOME")) |d|
+        try std.fs.path.join(arena, &.{ d, "editz/settings.json" })
+    else if (env.get("HOME")) |h|
+        try std.fs.path.join(arena, &.{ h, ".config/editz/settings.json" })
+    else
+        null;
+
+    var app: ui.App = try .init(io, init.gpa, &t, env, root orelse here, state, config);
+    defer app.deinit();
+    for (targets.items) |x| try app.openAt(x.path, x.line);
+    if (targets.items.len > 1) app.active = 0;
+    if (targets.items.len == 0) try app.restore();
+    try app.run();
+}
+
+test {
+    _ = @import("tests.zig");
+}

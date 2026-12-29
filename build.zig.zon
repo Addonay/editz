@@ -1,0 +1,7 @@
+.{
+    .name = .editz,
+    .version = "0.0.1",
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "test_runner.zig", "README.md" },
+    .fingerprint = 0x9f31bb0b7153ad91,
+}

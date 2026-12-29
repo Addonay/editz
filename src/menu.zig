@@ -1,0 +1,443 @@
+//! Menus that open under the mouse, and what they can do to files.
+const std = @import("std");
+const Io = std.Io;
+const ui = @import("ui.zig");
+const canvas = @import("canvas.zig");
+const term = @import("term.zig");
+const files = @import("files.zig");
+const window = @import("window.zig");
+const intel = @import("intel.zig");
+const page = @import("page.zig");
+const App = ui.App;
+const Rect = canvas.Rect;
+const key = term.key;
+
+pub const Act = union(enum) { item: usize, nothing };
+
+const Do = union(enum) { cmd: ui.Cmd, line, open, preview, new_file, new_folder, rename, trash, copy_path, copy_relative, close, close_others, close_right, reveal };
+const Item = struct { do: Do, title: []const u8 = "" };
+
+const for_file = [_]Item{
+    .{ .do = .open, .title = "Open" },
+    .{ .do = .preview, .title = "Preview" },
+    .{ .do = .line },
+    .{ .do = .new_file, .title = "New file…" },
+    .{ .do = .new_folder, .title = "New folder…" },
+    .{ .do = .line },
+    .{ .do = .copy_path, .title = "Copy path" },
+    .{ .do = .copy_relative, .title = "Copy relative path" },
+    .{ .do = .line },
+    .{ .do = .rename, .title = "Rename…" },
+    .{ .do = .trash, .title = "Move to trash…" },
+};
+const for_root = [_]Item{
+    .{ .do = .new_file, .title = "New file…" },
+    .{ .do = .new_folder, .title = "New folder…" },
+    .{ .do = .line },
+    .{ .do = .copy_path, .title = "Copy path" },
+    .{ .do = .{ .cmd = .fold_all }, .title = "Close all folders" },
+    .{ .do = .{ .cmd = .side_flip }, .title = "Move to the other side" },
+};
+const for_tab = [_]Item{
+    .{ .do = .close, .title = "Close" },
+    .{ .do = .close_others, .title = "Close others" },
+    .{ .do = .close_right, .title = "Close to the right" },
+    .{ .do = .line },
+    .{ .do = .copy_path, .title = "Copy path" },
+    .{ .do = .copy_relative, .title = "Copy relative path" },
+    .{ .do = .reveal, .title = "Show in sidebar" },
+    .{ .do = .{ .cmd = .preview }, .title = "Show or hide the preview" },
+};
+const for_text = [_]Item{
+    .{ .do = .{ .cmd = .definition }, .title = "Go to definition" },
+    .{ .do = .{ .cmd = .references }, .title = "Find all references" },
+    .{ .do = .{ .cmd = .rename_symbol }, .title = "Rename symbol" },
+    .{ .do = .{ .cmd = .format }, .title = "Format file" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .cut }, .title = "Cut" },
+    .{ .do = .{ .cmd = .copy }, .title = "Copy" },
+    .{ .do = .{ .cmd = .paste }, .title = "Paste" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .changes }, .title = "Show changes" },
+    .{ .do = .{ .cmd = .undo_change }, .title = "Restore committed text here" },
+};
+const for_cell = [_]Item{
+    .{ .do = .{ .cmd = .note_run }, .title = "Run cell" },
+    .{ .do = .{ .cmd = .note_run_all }, .title = "Run all cells" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .note_add_code }, .title = "Add code cell below" },
+    .{ .do = .{ .cmd = .note_add_text }, .title = "Add text cell below" },
+    .{ .do = .{ .cmd = .note_kind }, .title = "Change between code and text" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .note_up }, .title = "Move up" },
+    .{ .do = .{ .cmd = .note_down }, .title = "Move down" },
+    .{ .do = .{ .cmd = .note_delete }, .title = "Delete cell" },
+};
+const for_table = [_]Item{
+    .{ .do = .{ .cmd = .cut }, .title = "Cut" },
+    .{ .do = .{ .cmd = .copy }, .title = "Copy" },
+    .{ .do = .{ .cmd = .paste }, .title = "Paste" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .as_text }, .title = "Show as text" },
+    .{ .do = .{ .cmd = .changes }, .title = "Show changes" },
+};
+
+pub const State = struct {
+    items: []const Item = &.{},
+    at: ?usize = null,
+    x: f32 = 0,
+    y: f32 = 0,
+    /// The file or folder it is about.
+    path: []u8 = "",
+    dir: bool = false,
+
+    pub fn isOpen(s: *const State) bool {
+        return s.items.len > 0;
+    }
+};
+
+/// Open the menu for what is under the mouse. False when there is none.
+pub fn open(a: *App, act: ui.Act) !bool {
+    const m = &a.menu;
+    var path: []const u8 = "";
+    m.dir = false;
+    m.items = switch (act) {
+        .row => |i| blk: {
+            if (i >= a.tree.rows.len) return false;
+            const r = a.tree.rows[i];
+            a.row = i;
+            a.focus = .tree;
+            path = r.path;
+            m.dir = r.dir;
+            break :blk &for_file;
+        },
+        .side_head => blk: {
+            path = a.root;
+            m.dir = true;
+            break :blk &for_root;
+        },
+        .tab, .tab_close => |i| blk: {
+            try a.show(i);
+            path = a.docs.items[i].path orelse "";
+            break :blk &for_tab;
+        },
+        .code => blk: {
+            const d = a.doc() orelse return false;
+            if (d.image != null or d.view != .text) return false;
+            a.focus = .code;
+            const p = a.textAt(d);
+            if (p < d.main().lo() or p > d.main().hi() or d.main().empty()) {
+                d.select(.at(p));
+                d.reveal = .no;
+            }
+            break :blk &for_text;
+        },
+        .note => |x| blk: {
+            if (x != .cell) return false;
+            try @import("notebook.zig").click(a, x, 1);
+            break :blk &for_cell;
+        },
+        .table => |x| blk: {
+            try @import("table.zig").click(a, x, 1);
+            break :blk &for_table;
+        },
+        else => return false,
+    };
+    try aim(a, path);
+    m.at = null;
+    m.x = a.mouse.x;
+    m.y = a.mouse.y;
+    a.hover = null;
+    return true;
+}
+
+fn aim(a: *App, path: []const u8) !void {
+    const own = try a.gpa.dupe(u8, path);
+    a.gpa.free(a.menu.path);
+    a.menu.path = own;
+}
+
+pub fn close(a: *App) void {
+    a.menu.items = &.{};
+}
+
+/// Aim at the selected row of the tree, for keys and commands.
+pub fn atRow(a: *App) !void {
+    const r = if (a.row < a.tree.rows.len) a.tree.rows[a.row] else null;
+    a.menu.dir = r == null or r.?.dir;
+    try aim(a, if (r) |x| x.path else a.root);
+}
+
+pub fn press(a: *App, code: u21) !void {
+    const m = &a.menu;
+    const n = m.items.len;
+    switch (code) {
+        key.up, key.down => {
+            var i = m.at orelse if (code == key.up) 0 else n - 1;
+            for (0..n) |_| {
+                i = if (code == key.up) (i + n - 1) % n else (i + 1) % n;
+                if (m.items[i].do != .line) break;
+            }
+            m.at = i;
+        },
+        key.enter => if (m.at) |i| try run(a, i) else close(a),
+        else => close(a),
+    }
+}
+
+pub fn click(a: *App, x: Act) !void {
+    switch (x) {
+        .nothing => {},
+        .item => |i| try run(a, i),
+    }
+}
+
+fn run(a: *App, i: usize) !void {
+    if (i >= a.menu.items.len) return;
+    const do = a.menu.items[i].do;
+    close(a);
+    const path = a.menu.path;
+    switch (do) {
+        .line => {},
+        .cmd => |c| try a.command(c),
+        .open => if (a.menu.dir) try a.activate(a.row) else try a.openPath(try a.frame.allocator().dupe(u8, path)),
+        .preview => {
+            try a.openPath(try a.frame.allocator().dupe(u8, path));
+            if (a.file()) |d| if (d.view != .preview) page.toggle(a);
+        },
+        .new_file => try begin(a, .new_file),
+        .new_folder => try begin(a, .new_folder),
+        .rename => try begin(a, .move),
+        .trash => try begin(a, .trash),
+        .copy_path => {
+            if (path.len == 0) return a.say(true, "This tab is not a file yet", .{});
+            try a.setClip(path);
+            a.say(false, "Copied the path", .{});
+        },
+        .copy_relative => {
+            if (path.len == 0) return a.say(true, "This tab is not a file yet", .{});
+            try a.setClip(files.relative(a.root, path) orelse path);
+            a.say(false, "Copied the relative path", .{});
+        },
+        .close => try a.command(.close),
+        .close_others, .close_right => {
+            const keep = a.file() orelse return;
+            const from = std.mem.findScalar(@TypeOf(keep), a.docs.items, keep) orelse return;
+            var left: usize = 0;
+            var k = a.docs.items.len;
+            while (k > (if (do == .close_right) from + 1 else 0)) {
+                k -= 1;
+                const d = a.docs.items[k];
+                if (d == keep) continue;
+                if (d.dirty() or d.job != null) left += 1 else a.closeDoc(d);
+            }
+            for (a.docs.items, 0..) |d, j| if (d == keep) try a.show(j);
+            if (left > 0) a.say(false, "{d} tabs with unsaved changes stay open", .{left});
+        },
+        .reveal => {
+            a.set.side_open = true;
+            a.side = .files;
+            a.focus = .tree;
+        },
+    }
+}
+
+/// Ask for a name, or whether to go on.
+pub fn begin(a: *App, kind: @FieldType(App, "prompt")) !void {
+    const path = a.menu.path;
+    if (path.len == 0) return;
+    if (kind != .new_file and kind != .new_folder and std.mem.eql(u8, path, a.root)) return;
+    if (kind == .new_file or kind == .new_folder) if (!a.menu.dir) {
+        try aim(a, try a.frame.allocator().dupe(u8, std.fs.path.dirname(path) orelse a.root));
+        a.menu.dir = true;
+    };
+    const named = if (kind == .move) std.fs.path.basename(path) else "";
+    if (kind != .trash and a.t.cols >= 50) {
+        // Typed right there, in the sidebar.
+        a.set.side_open = true;
+        a.side = .files;
+        if (kind == .move) try a.tree.reveal(path) else {
+            try a.tree.reveal(a.menu.path);
+            if (!std.mem.eql(u8, a.menu.path, a.root)) try a.tree.setOpen(a.menu.path, true);
+        }
+        _ = try a.refreshTree();
+        try a.name_in.set(a.gpa, named);
+        a.naming = .{ .kind = kind, .dir = kind == .new_folder or (kind == .move and a.menu.dir) };
+        a.focus = .name;
+        return;
+    }
+    a.ask(kind);
+    try a.prompt_in.set(a.gpa, named);
+    a.prompt_in.all = kind == .move;
+}
+
+fn no(a: *App, comptime fmt: []const u8, args: anytype) bool {
+    a.say(true, fmt, args);
+    return false;
+}
+
+/// Do what a typed name asks for. False when that is not possible.
+pub fn finish(a: *App, want: @FieldType(App, "prompt"), typed: []const u8) !bool {
+    const raw = std.mem.trim(u8, typed, " ");
+    const name = std.mem.trim(u8, raw, "/");
+    if (a.focus == .prompt) a.focus = .tree;
+    if (name.len == 0) {
+        a.focus = .tree;
+        return true;
+    }
+    // A slash at the end makes it a folder.
+    const kind = if (want == .new_file and std.mem.endsWith(u8, raw, "/")) .new_folder else want;
+    const al = a.frame.allocator();
+    const folder = if (kind == .move) std.fs.path.dirname(a.menu.path) orelse a.root else a.menu.path;
+    const to = try std.fs.path.resolve(al, &.{ folder, name });
+    const cwd = Io.Dir.cwd();
+    switch (kind) {
+        .new_folder => {
+            if (exists(a, to)) return no(a, "{s} is there already", .{name});
+            cwd.createDirPath(a.io, to) catch |e| return no(a, "Cannot make the folder: {s}", .{@errorName(e)});
+            try a.tree.setOpen(to, true);
+        },
+        .new_file => {
+            if (std.fs.path.dirname(to)) |p| cwd.createDirPath(a.io, p) catch |e| return no(a, "Cannot make the folder: {s}", .{@errorName(e)});
+            const f = cwd.createFile(a.io, to, .{ .exclusive = true }) catch |e| return if (e == error.PathAlreadyExists) no(a, "{s} is there already", .{name}) else no(a, "Cannot make the file: {s}", .{@errorName(e)});
+            f.close(a.io);
+            try a.openPath(to);
+        },
+        .move => {
+            const from = try al.dupe(u8, a.menu.path);
+            if (std.mem.eql(u8, from, to)) {
+                a.focus = .tree;
+                return true;
+            }
+            if (exists(a, to)) return no(a, "{s} is there already", .{name});
+            for (a.docs.items) |d| if (d.job != null) return no(a, "Still saving; try again", .{});
+            if (std.fs.path.dirname(to)) |p| cwd.createDirPath(a.io, p) catch |e| return no(a, "Cannot make the folder: {s}", .{@errorName(e)});
+            cwd.rename(from, cwd, to, a.io) catch |e| return no(a, "Not renamed: {s}", .{@errorName(e)});
+            // Open tabs go along.
+            for (a.docs.items) |d| {
+                const p = d.path orelse continue;
+                const rest = if (std.mem.eql(u8, p, from)) "" else files.relative(from, p) orelse continue;
+                const new = if (rest.len == 0) to else try std.fs.path.join(al, &.{ to, rest });
+                intel.forget(a, d);
+                a.git.forget(d);
+                const stamp = d.stamp;
+                try d.setPath(new);
+                d.stamp = stamp;
+                if (d.view != .changes) d.view = d.home();
+            }
+        },
+        else => return true,
+    }
+    if (a.focus == .name) a.focus = .tree;
+    try a.tree.reveal(to);
+    _ = try a.refreshTree();
+    for (a.tree.rows, 0..) |r, i| if (std.mem.eql(u8, r.path, to)) {
+        a.row = i;
+        a.saw_row = false;
+    };
+    return true;
+}
+
+fn exists(a: *App, path: []const u8) bool {
+    _ = Io.Dir.cwd().statFile(a.io, path, .{ .follow_symlinks = false }) catch |e| return e != error.FileNotFound;
+    return true;
+}
+
+pub fn trashNow(a: *App) !void {
+    a.focus = .tree;
+    const path = try a.frame.allocator().dupe(u8, a.menu.path);
+    if (path.len == 0 or std.mem.eql(u8, path, a.root)) return;
+    try a.trash(path);
+    if (exists(a, path)) return;
+    var i = a.docs.items.len;
+    while (i > 0) {
+        i -= 1;
+        const d = a.docs.items[i];
+        const p = d.path orelse continue;
+        if (d.dirty() or d.job != null) continue;
+        if (std.mem.eql(u8, p, path) or files.relative(path, p) != null) a.closeDoc(d);
+    }
+    a.focus = .tree;
+    _ = try a.refreshTree();
+}
+
+fn enabled(a: *App, do: Do) bool {
+    return switch (do) {
+        .cmd => |c| switch (c) {
+            .definition, .references, .rename_symbol, .format => if (a.doc()) |d| (d.servers[0] != null or d.servers[1] != null) else false,
+            .changes, .undo_change => a.git.state == .ready,
+            else => true,
+        },
+        .preview => !a.menu.dir and page.previewOf(a.menu.path) != null,
+        else => true,
+    };
+}
+
+pub fn draw(a: *App) void {
+    const m = &a.menu;
+    if (!m.isOpen()) return;
+    const f = a.th;
+    var name: i32 = 0;
+    var keys: i32 = 0;
+    for (m.items) |it| {
+        name = @max(name, term.width(it.title));
+        if (it.do == .cmd) keys = @max(keys, term.width(a.keyName(it.do.cmd)));
+    }
+    if (a.g.ready(a)) {
+        const u = window.unit(a);
+        const size = window.textSize(a);
+        const rh = @round(27 * u);
+        const gap = @round(9 * u);
+        var w: f32 = 0;
+        var h: f32 = 10 * u;
+        for (m.items) |it| {
+            h += if (it.do == .line) gap else rh;
+            const kw = if (it.do == .cmd) a.g.width(.ui, size * 0.9, a.keyName(it.do.cmd)) + 24 * u else 0;
+            w = @max(w, a.g.width(.ui, size, it.title) + kw);
+        }
+        w = @round(@max(w + 40 * u, 190 * u));
+        const sw = @as(f32, @floatFromInt(a.t.cols)) * a.t.cw;
+        const sh = @as(f32, @floatFromInt(a.t.rows)) * a.t.ch;
+        const box: Rect = .{ .x = @round(@max(@min(m.x, sw - w - 4), 0)), .y = @round(if (m.y + h > sh - 4) @max(m.y - h, 0) else m.y), .w = w, .h = @round(h) };
+        a.g.surface(a, box, 7 * u);
+        a.g.hit(box, .{ .menu = .nothing });
+        var y = box.y + 5 * u;
+        for (m.items, 0..) |it, i| {
+            if (it.do == .line) {
+                a.g.shape(.{ .x = box.x + 1, .y = @round(y + gap / 2), .w = box.w - 2, .h = 1 }, 0, f.border);
+                y += gap;
+                continue;
+            }
+            const r: Rect = .{ .x = box.x + 5 * u, .y = y, .w = box.w - 10 * u, .h = rh };
+            const on = enabled(a, it.do);
+            if (a.hovered(.{ .menu = .{ .item = i } })) m.at = i;
+            if (m.at == i and on) a.g.shape(r, 4 * u, f.pop.mix(f.fg, 0.12));
+            const ink = if (!on) f.faint else if (it.do == .trash and m.at == i) f.failure else f.fg;
+            _ = a.g.text(a, .ui, size, .{ .x = r.x + 10 * u, .y = r.y, .w = r.w - 20 * u, .h = r.h }, .left, ink, it.title);
+            if (it.do == .cmd) _ = a.g.text(a, .ui, size * 0.9, .{ .x = r.x + 10 * u, .y = r.y, .w = r.w - 20 * u, .h = r.h }, .right, f.faint, a.keyName(it.do.cmd));
+            a.g.hit(r, .{ .menu = if (on) .{ .item = i } else .nothing });
+            y += rh;
+        }
+        return;
+    }
+    const w = @min(name + keys + 7, @as(i32, @intCast(a.t.cols)));
+    const h: i32 = @intCast(m.items.len + 2);
+    const cx: i32 = @intFromFloat(m.x / a.t.cw);
+    const cy: i32 = @intFromFloat(m.y / a.t.ch);
+    const b: ui.Box = .{ .x = @max(@min(cx, @as(i32, @intCast(a.t.cols)) - w), 0), .y = @max(@min(cy, @as(i32, @intCast(a.t.rows)) - h), 0), .w = w, .h = h };
+    a.popup(b);
+    a.hit(b, .{ .menu = .nothing });
+    for (m.items, 0..) |it, i| {
+        const r: ui.Box = .{ .x = b.x + 1, .y = b.y + 1 + @as(i32, @intCast(i)), .w = w - 2, .h = 1 };
+        if (it.do == .line) continue;
+        const on = enabled(a, it.do);
+        if (a.hovered(.{ .menu = .{ .item = i } })) m.at = i;
+        if (m.at == i and on) a.shape(.pop, a.px(r), @splat(3 * a.u()), f.pop.mix(f.fg, 0.12));
+        _ = a.put(r.x + 1, r.y, name, if (on) f.fg else f.faint, it.title);
+        if (it.do == .cmd) {
+            const s = a.keyName(it.do.cmd);
+            _ = a.put(r.x + r.w - 1 - term.width(s), r.y, keys, f.faint, s);
+        }
+        a.hit(r, .{ .menu = if (on) .{ .item = i } else .nothing });
+    }
+}

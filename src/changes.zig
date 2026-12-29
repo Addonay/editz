@@ -1,0 +1,914 @@
+//! Git on screen: the panel in the sidebar, marks beside changed lines, who
+//! wrote the current line, and a view that shows a file's changes.
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const git = @import("git.zig");
+const ui = @import("ui.zig");
+const doc_mod = @import("doc.zig");
+const syntax = @import("syntax.zig");
+const term = @import("term.zig");
+const files = @import("files.zig");
+const canvas = @import("canvas.zig");
+const App = ui.App;
+const Doc = doc_mod.Doc;
+const Box = ui.Box;
+const Color = canvas.Color;
+const key = term.key;
+
+pub const Act = union(enum) { files, git, row: usize, check: usize, commit, message, branch, sync, view_row: usize };
+
+pub const State = struct {
+    row: usize = 0,
+    top: usize = 0,
+    /// How many rows there are, and how many of them fit.
+    seen: [2]usize = .{ 0, 0 },
+    saw: bool = true,
+    message: ui.Input = .{},
+    focused: bool = true,
+    /// The file that "Throw away changes" asks about.
+    victim: []u8 = "",
+    victim_new: bool = false,
+
+    pub fn deinit(s: *State, gpa: Allocator) void {
+        s.message.buf.deinit(gpa);
+        gpa.free(s.victim);
+    }
+};
+
+const Row = union(enum) { head: Section, file: usize };
+const Section = enum { conflict, tracked, untracked };
+
+fn sectionOf(e: git.Entry) Section {
+    return switch (e.mark) {
+        .conflict => .conflict,
+        .untracked => .untracked,
+        else => .tracked,
+    };
+}
+
+fn rowsOf(a: *App) []const Row {
+    var out: std.ArrayList(Row) = .empty;
+    const al = a.frame.allocator();
+    var last: ?Section = null;
+    for (a.git.entries, 0..) |e, i| {
+        const s = sectionOf(e);
+        if (last != s) out.append(al, .{ .head = s }) catch break;
+        last = s;
+        out.append(al, .{ .file = i }) catch break;
+    }
+    return out.items;
+}
+
+pub fn color(a: *const App, m: git.Mark) ?Color {
+    return switch (m) {
+        .none => null,
+        .ignored => a.th.faint,
+        .untracked, .added => a.th.good,
+        .modified => a.th.warn,
+        .renamed => a.th.accent,
+        .deleted, .conflict => a.th.failure,
+    };
+}
+pub fn letter(m: git.Mark) []const u8 {
+    return switch (m) {
+        .none, .ignored => "",
+        .untracked => "U",
+        .added => "A",
+        .modified => "M",
+        .renamed => "R",
+        .deleted => "D",
+        .conflict => "!",
+    };
+}
+
+// ---- keeping up ------------------------------------------------------------
+
+pub fn patience(a: *App) i32 {
+    const r = &a.git;
+    if (!a.set.git) return 1000;
+    if (r.stale and r.state != .none) return 100;
+    if (a.file()) |d| if (r.files.get(d.uid)) |f| if (f.known and f.version != d.version) return 60;
+    return 1000;
+}
+
+pub fn tick(a: *App) !bool {
+    const r = &a.git;
+    const now = a.t.now();
+    if (!a.set.git) {
+        if (r.state != .unknown) {
+            r.close();
+            a.side = .files;
+            return true;
+        }
+        return false;
+    }
+    var changed = false;
+    while (r.take()) |j| {
+        defer r.release(j);
+        if (try r.accept(j)) changed = true;
+        if (j.kind == .action) try finished(a, j);
+        if (j.kind == .branches and a.focus == .pick and a.mode == .branches) try a.filter();
+    }
+    switch (r.state) {
+        .unknown => {
+            r.state = .asking;
+            r.asked_at = now;
+            try r.start(.{ .kind = .top }, &.{ "rev-parse", "--show-toplevel" });
+        },
+        .asking => {},
+        .none => if (r.stale and now - r.asked_at > 3000) {
+            r.stale = false;
+            r.state = .unknown;
+        },
+        .ready => {
+            if (r.stale) {
+                if (!r.busy(.status) and !r.busy(.action) and now - r.asked_at > 150) {
+                    r.stale = false;
+                    r.asked_at = now;
+                    try r.start(.{ .kind = .status }, &.{ "status", "--porcelain=v2", "--branch", "-z", "--ignored=matching", "--untracked-files=normal" });
+                }
+            } else if (a.changes.focused and now - r.asked_at > 4000) r.stale = true;
+            if (a.file()) |d| if (try r.fileOf(d, a.set.inline_blame)) |f| if (f.known and f.version != d.version and now - d.touched > 80) {
+                try r.compare(f, d);
+                changed = true;
+            };
+        },
+    }
+    return changed;
+}
+
+fn act(a: *App, name: []const u8, far: bool, args: []const []const u8) !void {
+    if (a.git.state != .ready) return a.say(false, "This project is not a git repository", .{});
+    try a.git.start(.{ .kind = .action, .name = name, .far = far }, args);
+    if (far) a.say(false, "{s}…", .{name});
+}
+
+fn finished(a: *App, j: *git.Job) !void {
+    if (j.ok) {
+        if (std.mem.eql(u8, j.name, "Commit")) {
+            try a.changes.message.set(a.gpa, "");
+            a.say(false, "Committed", .{});
+        } else if (!std.mem.eql(u8, j.name, "Stage")) a.say(false, "{s} done", .{j.name});
+        a.last_disk = 0; // files may be different now
+        return;
+    }
+    const text = std.mem.trim(u8, if (j.err.len > 0) j.err else j.out, " \n");
+    const first = text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len];
+    a.say(true, "{s} failed: {s}", .{ j.name, first[0..@min(first.len, 150)] });
+    // Hooks and refused pushes have more to say than fits a line.
+    if (std.mem.countScalar(u8, text, '\n') > 1) try a.showText("git output", text);
+}
+
+/// Colour for a file's name, if git has something to say about it.
+pub fn nameColor(a: *App, path: []const u8, dir: bool) ?Color {
+    if (!a.set.git or !a.set.git_status) return null;
+    return color(a, a.git.markOf(path, dir));
+}
+
+// ---- commands --------------------------------------------------------------
+
+pub fn command(a: *App, c: ui.Cmd) !bool {
+    switch (c) {
+        .git_panel => {
+            if (a.side == .git and a.set.side_open and a.focus == .git) {
+                a.side = .files;
+                a.focus = .code;
+            } else {
+                a.side = .git;
+                a.set.side_open = true;
+                a.focus = .git;
+                a.git.stale = true;
+            }
+        },
+        .branches => {
+            if (a.git.state != .ready) {
+                a.say(false, "This project is not a git repository", .{});
+                return true;
+            }
+            try a.git.start(.{ .kind = .branches }, &.{ "branch", "--all", "--sort=-committerdate", "--format=%(refname:short)" });
+            try a.openPicker(.branches);
+        },
+        .fetch => try act(a, "Fetch", true, &.{"fetch"}),
+        .pull => try act(a, "Pull", true, &.{ "pull", "--ff-only" }),
+        .push => if (a.git.upstream) try act(a, "Push", true, &.{"push"}) else try act(a, "Push", true, &.{ "push", "--set-upstream", "origin", "HEAD" }),
+        .commit => {
+            a.side = .git;
+            a.set.side_open = true;
+            a.focus = .message;
+        },
+        .stage_all => try act(a, "Stage", false, &.{ "add", "--all", ":/" }),
+        .unstage_all => try act(a, "Stage", false, &.{ "reset", "--quiet" }),
+        .blame => a.set.inline_blame = !a.set.inline_blame,
+        .changes => if (a.file()) |d| {
+            if (d.view == .changes) leave(a, d) else try show(a, d);
+        },
+        .next_change, .prev_change => if (a.file()) |d| step(a, d, c == .next_change),
+        .undo_change => if (a.file()) |d| try undo(a, d),
+        else => return false,
+    }
+    return true;
+}
+
+fn known(a: *App, d: *Doc) !?*git.File {
+    const f = try a.git.fileOf(d, false) orelse return null;
+    if (!f.known) return null;
+    try a.git.compare(f, d);
+    return f;
+}
+
+pub fn show(a: *App, d: *Doc) !void {
+    const f = try a.git.fileOf(d, false) orelse return a.say(false, "Git does not follow this file", .{});
+    if (f.known and f.base == null) return a.say(false, "This file has not been committed yet", .{});
+    d.view = .changes;
+    d.view_top = 0;
+    d.view_seek = true;
+    d.view_left = 0;
+    d.view_wide = 0;
+}
+fn leave(a: *App, d: *Doc) void {
+    // Stay where the reader was.
+    if (known(a, d) catch null) |f| {
+        const rows = viewRows(a, f, split(a));
+        for (rows[@min(d.view_top, rows.len)..]) |r| if (r.b) |l| {
+            d.select(.at(d.buf.lineStart(@min(l, d.buf.lineCount() - 1))));
+            d.top = @min(l, d.buf.lineCount() - 1);
+            break;
+        };
+    }
+    d.view = d.home();
+}
+
+fn step(a: *App, d: *Doc, forward: bool) void {
+    const f = (known(a, d) catch null) orelse return;
+    const list = f.hunks.items;
+    if (list.len == 0) return a.say(false, "No changes in this file", .{});
+    if (d.view == .changes) {
+        const rows = viewRows(a, f, split(a));
+        var i = @min(d.view_top + 1, rows.len);
+        if (forward) {
+            while (i < rows.len and !(rows[i].kind != .same and rows[i].kind != .gap and rows[i - 1].kind == .same)) i += 1;
+            if (i < rows.len) d.view_top = i -| 2 else d.view_top = 0;
+        } else {
+            i -|= 2;
+            while (i > 0 and !(rows[i].kind != .same and rows[i].kind != .gap and rows[i - 1].kind == .same)) i -= 1;
+            d.view_top = i -| 3;
+        }
+        return;
+    }
+    const line = d.buf.lineOf(d.main().head);
+    var to: ?usize = null;
+    for (list) |h| if (forward) {
+        if (h.b0 > line) {
+            to = h.b0;
+            break;
+        }
+    } else if (h.b0 < line) {
+        to = h.b0;
+    };
+    const l = to orelse if (forward) list[0].b0 else list[list.len - 1].b0;
+    d.select(.at(d.buf.lineStart(@min(l, d.buf.lineCount() - 1))));
+    d.reveal = .center;
+}
+
+fn lineAt(s: []const u8, line: usize) usize {
+    var at: usize = 0;
+    for (0..line) |_| at = (std.mem.findScalarPos(u8, s, at, '\n') orelse return s.len) + 1;
+    return at;
+}
+
+/// Bring back the committed text of the change under the cursor.
+fn undo(a: *App, d: *Doc) !void {
+    const f = try known(a, d) orelse return a.say(false, "Git does not follow this file", .{});
+    const base = f.base orelse return a.say(false, "This file has not been committed yet", .{});
+    const line = d.buf.lineOf(d.main().head);
+    for (f.hunks.items) |h| {
+        // Removed lines belong to the line below them, and to the one above.
+        const near = if (h.b0 == h.b1) line == h.b0 or line + 1 == h.b0 else line >= h.b0 and line < h.b1;
+        if (!near) continue;
+        const n = d.buf.lineCount();
+        const lo = if (h.b0 >= n) d.buf.len() else d.buf.lineStart(h.b0);
+        const hi = if (h.b1 >= n) d.buf.len() else d.buf.lineStart(h.b1);
+        try d.change(&.{.{ .lo = lo, .hi = hi, .text = base[lineAt(base, h.a0)..lineAt(base, h.a1)] }});
+        return a.say(false, "Change undone; Undo brings it back", .{});
+    }
+    a.say(false, "No change on this line", .{});
+}
+
+fn full(a: *App, e: git.Entry) []const u8 {
+    return a.print("{s}/{s}", .{ a.git.top, std.mem.trimEnd(u8, e.path, "/") });
+}
+
+fn stage(a: *App, i: usize) !void {
+    if (i >= a.git.entries.len) return;
+    const e = a.git.entries[i];
+    const path = full(a, e);
+    if (e.staged != .yes) return act(a, "Stage", false, &.{ "add", "--all", "--", path });
+    if (a.git.commit == 0) return act(a, "Stage", false, &.{ "rm", "--cached", "--quiet", "--", path });
+    try act(a, "Stage", false, &.{ "restore", "--staged", "--", path });
+}
+
+fn stageSection(a: *App, s: Section) !void {
+    var all = true;
+    var paths: std.ArrayList([]const u8) = .empty;
+    const al = a.frame.allocator();
+    for (a.git.entries) |e| if (sectionOf(e) == s) {
+        if (e.staged != .yes) all = false;
+        if (paths.items.len < 5000) try paths.append(al, full(a, e));
+    };
+    const args: []const []const u8 = if (all) &.{ "restore", "--staged", "--" } else &.{ "add", "--all", "--" };
+    try act(a, "Stage", false, try std.mem.concat(al, []const u8, &.{ args, paths.items }));
+}
+
+fn stagedCount(a: *const App) usize {
+    var n: usize = 0;
+    for (a.git.entries) |e| n += @intFromBool(e.staged != .no);
+    return n;
+}
+fn trackedCount(a: *const App) usize {
+    var n: usize = 0;
+    for (a.git.entries) |e| n += @intFromBool(e.mark != .untracked and e.mark != .conflict);
+    return n;
+}
+
+fn commit(a: *App) !void {
+    const text = std.mem.trim(u8, a.changes.message.buf.items, " ");
+    if (text.len == 0) {
+        a.focus = .message;
+        return a.say(false, "Write a message first", .{});
+    }
+    if (a.git.acting() != null) return a.say(false, "Git is still busy", .{});
+    for (a.docs.items) |d| if (d.dirty() and d.path != null and a.git.markOf(d.path.?, false) != .ignored) {
+        a.say(true, "{s} is not saved, so its changes would be left out", .{d.name()});
+        return;
+    };
+    if (stagedCount(a) > 0) return act(a, "Commit", false, &.{ "commit", "-m", text });
+    if (trackedCount(a) == 0) return a.say(false, "Nothing to commit", .{});
+    try act(a, "Commit", false, &.{ "commit", "--all", "-m", text });
+}
+
+fn open(a: *App, i: usize) !void {
+    if (i >= a.git.entries.len) return;
+    const e = a.git.entries[i];
+    if (std.mem.endsWith(u8, e.path, "/")) {
+        a.side = .files;
+        try a.tree.setOpen(full(a, e), true);
+        try a.tree.reveal(full(a, e));
+        _ = try a.tree.refresh();
+        return;
+    }
+    try a.openPath(full(a, e));
+    if (a.file()) |d| if (e.mark != .untracked and e.mark != .added and e.mark != .conflict) try show(a, d);
+}
+
+/// Ask before throwing away what cannot be brought back.
+fn discard(a: *App, i: usize) !void {
+    if (i >= a.git.entries.len) return;
+    const e = a.git.entries[i];
+    const own = try a.gpa.dupe(u8, full(a, e));
+    a.gpa.free(a.changes.victim);
+    a.changes.victim = own;
+    a.changes.victim_new = e.mark == .untracked or e.mark == .added;
+    a.ask(.discard);
+}
+pub fn discardNow(a: *App) !void {
+    a.focus = .git;
+    const p = a.changes.victim;
+    if (a.changes.victim_new) return a.trash(p);
+    try act(a, "Restore", false, &.{ "restore", "--source=HEAD", "--staged", "--worktree", "--", p });
+}
+
+pub fn switchTo(a: *App, name: []const u8, new: bool) !void {
+    if (new) return act(a, "New branch", false, &.{ "switch", "--create", name });
+    // `origin/x` becomes a local `x` that follows it.
+    const slash = std.mem.findScalar(u8, name, '/');
+    if (slash) |i| if (std.mem.eql(u8, name[0..i], "origin")) return act(a, "Switch", false, &.{ "switch", name[i + 1 ..] });
+    try act(a, "Switch", false, &.{ "switch", name });
+}
+
+pub fn click(a: *App, x: Act, right: bool) !void {
+    switch (x) {
+        .files => {
+            a.side = .files;
+            if (a.focus == .git or a.focus == .message) a.focus = .code;
+        },
+        .git => {
+            a.side = .git;
+            a.git.stale = true;
+            a.focus = .git;
+        },
+        .row => |i| {
+            const rows = rowsOf(a);
+            if (i >= rows.len) return;
+            a.changes.row = i;
+            a.focus = .git;
+            switch (rows[i]) {
+                .head => |s| try stageSection(a, s),
+                .file => |f| if (right) try discard(a, f) else {
+                    try open(a, f);
+                    // One click only shows it; two go into it.
+                    if (a.click.n == 1 and a.side == .git) a.focus = .git;
+                },
+            }
+        },
+        .check => |i| {
+            const rows = rowsOf(a);
+            if (i >= rows.len) return;
+            switch (rows[i]) {
+                .head => |s| try stageSection(a, s),
+                .file => |f| try stage(a, f),
+            }
+        },
+        .commit => try commit(a),
+        .message => a.focus = .message,
+        .branch => _ = try command(a, .branches),
+        .sync => _ = try command(a, syncOf(a)),
+        .view_row => |i| if (a.file()) |d| {
+            const f = a.git.files.get(d.uid) orelse return;
+            const rows = viewRows(a, f, split(a));
+            if (i >= rows.len) return;
+            const line = rows[i].b orelse for (rows[i..]) |r| {
+                if (r.b) |l| break l;
+            } else return;
+            d.view = .text;
+            d.select(.at(d.buf.lineStart(@min(line, d.buf.lineCount() - 1))));
+            d.reveal = .center;
+        },
+    }
+}
+
+pub fn press(a: *App, code: u21, mods: term.Mods) !bool {
+    const st = &a.changes;
+    if (a.focus == .message) {
+        switch (code) {
+            key.enter => try commit(a),
+            key.tab, key.up => a.focus = .git,
+            key.escape => a.focus = .code,
+            else => {
+                const edits = code == key.left or code == key.right or code == key.home or code == key.end or code == key.backspace or (code == 'a' and mods.ctrl);
+                if (!edits) return false;
+                _ = st.message.press(code, mods);
+            },
+        }
+        return true;
+    }
+    if (!mods.none()) return false;
+    const n = a.git.entries.len + sections(a);
+    st.saw = false;
+    switch (code) {
+        key.up => st.row -|= 1,
+        key.down => st.row = @min(st.row + 1, n -| 1),
+        key.home => st.row = 0,
+        key.end => st.row = n -| 1,
+        key.page_up => st.row -|= 15,
+        key.page_down => st.row = @min(st.row + 15, n -| 1),
+        key.enter => {
+            const rows = rowsOf(a);
+            if (st.row < rows.len and rows[st.row] == .file) try open(a, rows[st.row].file);
+        },
+        key.delete, key.backspace => {
+            const rows = rowsOf(a);
+            if (st.row < rows.len and rows[st.row] == .file) try discard(a, rows[st.row].file);
+        },
+        key.tab => a.focus = .message,
+        key.escape => a.focus = .code,
+        else => return false,
+    }
+    return true;
+}
+fn sections(a: *const App) usize {
+    var n: usize = 0;
+    var last: ?Section = null;
+    for (a.git.entries) |e| if (last != sectionOf(e)) {
+        n += 1;
+        last = sectionOf(e);
+    };
+    return n;
+}
+
+pub fn typed(a: *App, s: []const u8) !void {
+    if (a.focus == .message) return a.changes.message.insert(a.gpa, s);
+    switch (s[0]) {
+        ' ' => try click(a, .{ .check = a.changes.row }, false),
+        'c' => a.focus = .message,
+        else => {},
+    }
+}
+
+pub fn wheel(a: *App, up: bool) void {
+    if (up) a.changes.top -|= 3 else a.changes.top += 3;
+}
+
+// ---- the panel -------------------------------------------------------------
+
+fn syncOf(a: *const App) ui.Cmd {
+    if (a.git.behind > 0) return .pull;
+    if (a.git.ahead > 0 or (!a.git.upstream and a.git.commit != 0)) return .push;
+    return .fetch;
+}
+
+fn checkbox(a: *App, x: i32, y: i32, on: @FieldType(git.Entry, "staged"), over: bool) void {
+    if (!a.t.graphics) {
+        _ = a.put(x, y, 3, if (on == .no) a.th.faint else a.th.accent, switch (on) {
+            .no => "[ ]",
+            .partly => "[-]",
+            .yes => "[x]",
+        });
+        return;
+    }
+    const r = a.px(.{ .x = x, .y = y, .w = 2, .h = 1 });
+    const k = a.u();
+    const s = @round(@min(a.t.ch * 0.56, a.t.cw * 1.7));
+    const b: canvas.Rect = .{ .x = @round(r.x + (r.w - s) / 2), .y = @round(r.y + (r.h - s) / 2), .w = s, .h = s };
+    const line = a.th.card.mix(a.th.fg, if (over) 0.6 else 0.35);
+    a.shape(.tree, b, @splat(2 * k), if (on == .no) line else a.th.accent);
+    if (on == .no) a.shape(.tree, b.inset(@max(k * 0.75, 1)), @splat(1.4 * k), a.th.card);
+    const mark = if (std.meta.eql(a.th.accent.luminance() > 0.5, true)) Color.hex(0x101418) else Color.hex(0xffffff);
+    if (on == .partly) a.shape(.tree, .{ .x = b.x + s * 0.22, .y = b.y + s * 0.42, .w = s * 0.56, .h = @max(s * 0.16, 1) }, @splat(0), mark);
+    if (on == .yes) {
+        // A tick from small squares; there is no line shape in this layer.
+        const n = 14;
+        for (0..n) |i| {
+            const t = @as(f32, @floatFromInt(i)) / (n - 1);
+            const p: [2]f32 = if (t < 0.36) .{ 0.24 + t / 0.36 * 0.2, 0.52 + t / 0.36 * 0.2 } else .{ 0.44 + (t - 0.36) / 0.64 * 0.34, 0.72 - (t - 0.36) / 0.64 * 0.42 };
+            const w = @max(s * 0.15, 1.2);
+            a.shape(.tree, .{ .x = b.x + s * p[0] - w / 2, .y = b.y + s * p[1] - w / 2, .w = w, .h = w }, @splat(w / 2), mark);
+        }
+    }
+}
+
+/// `list` is the part of the sidebar below its header.
+pub fn draw(a: *App, list: Box) void {
+    const f = a.th;
+    const k = a.u();
+    const st = &a.changes;
+    const r = &a.git;
+    const x = list.x + 1;
+    const w = list.w - 2;
+    a.hit(list, .block);
+    st.seen = .{ 0, 0 };
+    if (r.state != .ready) {
+        _ = a.put(x, list.y, w, f.faint, if (r.state == .none) "Not a git repository" else "Asking git…");
+        return;
+    }
+    // From the bottom: button, message, branch.
+    const bottom = list.y + list.h - 1;
+    const foot: i32 = 6;
+    const h: usize = @intCast(@max(list.h - foot, 1));
+    const rows = rowsOf(a);
+    st.row = @min(st.row, rows.len -| 1);
+    if (!st.saw) {
+        if (st.row < st.top) st.top = st.row;
+        if (st.row >= st.top + h) st.top = st.row + 1 - h;
+        st.saw = true;
+    }
+    st.top = @min(st.top, rows.len -| h);
+    st.seen = .{ rows.len, h };
+    if (rows.len == 0) _ = a.put(x, list.y, w, f.faint, "Nothing has changed");
+    for (st.top..@min(rows.len, st.top + h), 0..) |i, n| {
+        const line: Box = .{ .x = list.x, .y = list.y + @as(i32, @intCast(n)), .w = list.w, .h = 1 };
+        const p = a.toEdge(line);
+        const pill = p;
+        const over = a.hovered(.{ .git = .{ .row = i } }) or a.hovered(.{ .git = .{ .check = i } });
+        if (over) a.shape(.tree, pill, @splat(0), f.hover);
+        if (a.focus == .git and i == st.row) a.ring(line);
+        a.hit(line, .{ .git = .{ .row = i } });
+        const box: i32 = if (a.t.graphics) 3 else 4;
+        a.hit(.{ .x = line.x, .y = line.y, .w = box + 1, .h = 1 }, .{ .git = .{ .check = i } });
+        const end = line.x + line.w - 1;
+        switch (rows[i]) {
+            .head => |s| {
+                var on: @FieldType(git.Entry, "staged") = .yes;
+                var any = false;
+                var count: usize = 0;
+                for (r.entries) |e| if (sectionOf(e) == s) {
+                    count += 1;
+                    if (e.staged != .yes) on = .no;
+                    if (e.staged != .no) any = true;
+                };
+                if (on == .no and any) on = .partly;
+                checkbox(a, x, line.y, on, over);
+                const m = a.t.put(x + box, line.y, w, .{ .fg = f.dim, .bold = true }, switch (s) {
+                    .conflict => "Conflicts",
+                    .tracked => "Changes",
+                    .untracked => "Untracked",
+                });
+                _ = a.put(x + box + m + 1, line.y, 6, f.faint, a.print("{d}", .{count}));
+            },
+            .file => |j| {
+                const e = r.entries[j];
+                checkbox(a, x, line.y, e.staged, over);
+                var c = x + box;
+                const name = std.fs.path.basename(std.mem.trimEnd(u8, e.path, "/"));
+                if (a.showIcons()) {
+                    a.icon(.tree, c, line.y, name, if (std.mem.endsWith(u8, e.path, "/")) false else null, false);
+                    c += 3;
+                }
+                const ink = color(a, e.mark) orelse f.dim;
+                const m = a.t.put(c, line.y, end - 2 - c, .{ .fg = ink, .strike = e.mark == .deleted }, name);
+                if (std.fs.path.dirname(std.mem.trimEnd(u8, e.path, "/"))) |dir| if (end - 3 - (c + m) > 4) {
+                    _ = a.put(c + m + 1, line.y, end - 3 - (c + m), f.faint, dir);
+                };
+                _ = a.put(end - 1, line.y, 1, ink, letter(e.mark));
+            },
+        }
+    }
+    if (list.h < foot + 1) return;
+    // Branch and what to do with the other side.
+    const by = bottom - 4;
+    const sync = syncOf(a);
+    const acting = r.acting();
+    const label = acting orelse switch (sync) {
+        .pull => a.print("Pull ↓{d}", .{r.behind}),
+        .push => if (r.upstream) a.print("Push ↑{d}", .{r.ahead}) else "Publish",
+        else => "Fetch",
+    };
+    const sw = term.width(label) + 2;
+    const sb: Box = .{ .x = x + w - sw, .y = by, .w = sw, .h = 1 };
+    a.shape(.tree, a.px(sb), @splat(3 * k), f.card.mix(f.fg, if (a.hovered(.{ .git = .sync })) 0.2 else 0.1));
+    _ = a.put(sb.x + 1, by, sw, if (acting != null) f.dim else f.fg, label);
+    a.hit(sb, .{ .git = .sync });
+    const bb: Box = .{ .x = x, .y = by, .w = w - sw - 1, .h = 1 };
+    if (a.hovered(.{ .git = .branch })) a.shape(.tree, a.px(bb), @splat(3 * k), f.hover);
+    const sign: i32 = if (a.t.graphics) 3 else 0;
+    if (sign > 0) a.sym(.tree, bb.x, by, .branch, f.dim, "");
+    _ = a.put(bb.x + @max(sign, 1), by, bb.w - @max(sign, 1), f.fg, a.print("{s} ▾", .{if (r.branch.len > 0) r.branch else "no branch"}));
+    a.hit(bb, .{ .git = .branch });
+    // Message.
+    const mb: Box = .{ .x = x, .y = bottom - 2, .w = w, .h = 1 };
+    a.field(.tree, mb, &st.message, a.focus == .message, "Commit message");
+    a.hit(mb, .{ .git = .message });
+    // Commit.
+    const cb: Box = .{ .x = x, .y = bottom, .w = w, .h = 1 };
+    const staged = stagedCount(a);
+    const tracked = trackedCount(a);
+    const can = (staged > 0 or tracked > 0) and std.mem.trim(u8, st.message.buf.items, " ").len > 0;
+    const over = a.hovered(.{ .git = .commit });
+    const fill = if (can) f.accent.mix(f.fg, if (over) 0.15 else 0) else f.card.mix(f.fg, if (over) 0.14 else 0.08);
+    a.shape(.tree, a.px(cb), @splat(3 * k), fill);
+    const text = if (staged > 0) a.print("Commit {d} staged", .{staged}) else if (tracked > 0) a.print("Commit all {d} changed", .{tracked}) else "Nothing to commit";
+    const ink = if (!can) f.dim else if (fill.luminance() > 0.45) Color.hex(0x0d1117) else Color.hex(0xffffff);
+    _ = a.t.put(cb.x + @divFloor(cb.w - term.width(text), 2), cb.y, cb.w, .{ .fg = ink, .bold = can }, text);
+    a.hit(cb, .{ .git = .commit });
+}
+
+/// The branch, in the status bar. Returns the columns used.
+pub fn drawBranch(a: *App, x: i32, y: i32) i32 {
+    const r = &a.git;
+    if (!a.set.git or r.state != .ready or r.branch.len == 0) return 0;
+    const over = a.hovered(.{ .git = .branch });
+    const sign: i32 = if (a.t.graphics) 3 else 0;
+    if (sign > 0) a.sym(.under, x, y, .branch, if (over) a.th.fg else a.th.dim, "");
+    const n = sign + a.put(x + sign, y, 34, if (over) a.th.fg else a.th.dim, r.branch);
+    a.hit(.{ .x = x - 1, .y = y, .w = n + 2, .h = 1 }, .{ .git = .branch });
+    var used = n;
+    if (r.ahead + r.behind > 0) {
+        const s = a.print("{s}{s}", .{ if (r.ahead > 0) a.print("↑{d}", .{r.ahead}) else "", if (r.behind > 0) a.print("↓{d}", .{r.behind}) else "" });
+        used += 1 + a.put(x + n + 1, y, 10, a.th.faint, s);
+    }
+    return used + 3;
+}
+
+// ---- beside the text -------------------------------------------------------
+
+/// Bars beside new and changed lines; `x` is the first column of the text.
+pub fn drawMarks(a: *App, d: *Doc, x: i32, y0: i32, rows: usize) void {
+    if (!a.set.git or !a.set.git_marks) return;
+    const f = a.git.files.get(d.uid) orelse return;
+    const k = a.u();
+    for (f.hunks.items) |h| {
+        if (h.b0 > d.top + rows) break;
+        if (h.b1 < d.top) continue;
+        const gone = h.b0 == h.b1;
+        const ink = if (gone) a.th.failure else if (h.a0 == h.a1) a.th.good else a.th.warn;
+        if (gone) {
+            // Removed lines leave a short stroke between two lines.
+            if (h.b0 < d.top or h.b0 >= d.top + rows) continue;
+            const y = y0 + @as(i32, @intCast(h.b0 - d.top));
+            const r = a.px(.{ .x = x - 2, .y = y, .w = 2, .h = 1 });
+            if (a.t.graphics) a.shape(.guides, .{ .x = r.x + a.text.cw * 0.4, .y = @max(r.y - k, 0), .w = a.text.cw * 1.1, .h = 2 * k }, @splat(k), ink) else _ = a.put(x - 2, y, 1, ink, "▔");
+            continue;
+        }
+        const lo = @max(h.b0, d.top);
+        const hi = @min(h.b1, d.top + rows);
+        if (hi <= lo) continue;
+        const y = y0 + @as(i32, @intCast(lo - d.top));
+        if (a.t.graphics) {
+            const r = a.px(.{ .x = x - 2, .y = y, .w = 1, .h = @intCast(hi - lo) });
+            a.shape(.guides, .{ .x = @round(r.x + a.text.cw * 0.4), .y = r.y + 1, .w = @max(1.6 * k, 2), .h = r.h - 2 }, @splat(k), ink);
+        } else for (0..hi - lo) |i| {
+            _ = a.put(x - 2, y + @as(i32, @intCast(i)), 1, ink, "▎");
+        }
+    }
+}
+
+/// Who last changed a line, shown after its end.
+pub fn drawBlame(a: *App, d: *Doc, line: usize, x: i32, y: i32, room: i32) void {
+    if (!a.set.git or !a.set.inline_blame or room < 12) return;
+    const f = a.git.files.get(d.uid) orelse return;
+    const b = f.blame orelse return;
+    if (f.version != d.version) return;
+    const ink = a.th.bg.mix(a.th.fg, 0.32);
+    const from = git.origin(f.hunks.items, line) orelse {
+        _ = a.put(x, y, room, ink, "Not committed yet");
+        return;
+    };
+    if (from >= b.lines.len) return;
+    const who = b.authors[b.lines[from]];
+    var buf: [16]u8 = undefined;
+    _ = a.put(x, y, room, ink, a.print("{s}, {s} · {s}", .{ who.name, git.date(&buf, who.time), who.summary }));
+}
+
+// ---- the view of a file's changes ------------------------------------------
+
+const ViewRow = struct { kind: enum { same, old, new, pair, gap }, a: ?usize = null, b: ?usize = null, n: usize = 0 };
+
+fn split(a: *const App) bool {
+    return a.code.w >= 110;
+}
+
+/// Changed lines with a little of what is around them.
+fn viewRows(a: *App, f: *const git.File, side: bool) []const ViewRow {
+    const context = 3;
+    var out: std.ArrayList(ViewRow) = .empty;
+    const al = a.frame.allocator();
+    const d = a.file() orelse return &.{};
+    const total = d.buf.lineCount();
+    var b: usize = 0;
+    var shift: isize = 0;
+    const list = f.hunks.items;
+    for (list, 0..) |h, i| {
+        // Never past the end, should the text have changed since.
+        if (h.b1 > total or h.b0 < b) break;
+        const from = @max(b, h.b0 -| context);
+        if (from > b) out.append(al, .{ .kind = .gap, .n = from - b }) catch return out.items;
+        for (from..h.b0) |l| out.append(al, .{ .kind = .same, .a = @intCast(@as(isize, @intCast(l)) + shift), .b = l }) catch return out.items;
+        const na = h.a1 - h.a0;
+        const nb = h.b1 - h.b0;
+        if (side) {
+            for (0..@max(na, nb)) |j| out.append(al, .{ .kind = .pair, .a = if (j < na) h.a0 + j else null, .b = if (j < nb) h.b0 + j else null }) catch return out.items;
+        } else {
+            for (h.a0..h.a1) |l| out.append(al, .{ .kind = .old, .a = l }) catch return out.items;
+            for (h.b0..h.b1) |l| out.append(al, .{ .kind = .new, .b = l }) catch return out.items;
+        }
+        shift = @as(isize, @intCast(h.a1)) - @as(isize, @intCast(h.b1));
+        const limit = if (i + 1 < list.len) list[i + 1].b0 else total;
+        const to = @min(h.b1 + context, limit);
+        for (h.b1..to) |l| out.append(al, .{ .kind = .same, .a = @intCast(@as(isize, @intCast(l)) + shift), .b = l }) catch return out.items;
+        b = to;
+    }
+    if (b < total and list.len > 0) out.append(al, .{ .kind = .gap, .n = total - b }) catch {};
+    return out.items;
+}
+
+/// One line of code in cells, coloured, from column `left` on. Returns where
+/// `[lo, hi)` is in `b`.
+pub fn drawSource(a: *App, b: Box, lang: *const syntax.Lang, state: syntax.State, text: []const u8, tab: usize, left: usize, lo: usize, hi: usize) [2]i32 {
+    const kinds = a.frame.allocator().alloc(syntax.Kind, text.len) catch return .{ 0, 0 };
+    if (text.len < doc_mod.lex_limit) _ = syntax.line(lang, state, text, kinds) else @memset(kinds, .text);
+    var col: i32 = 0;
+    var i: usize = 0;
+    var span: [2]i32 = .{ -1, -1 };
+    while (i < text.len) {
+        if (i >= lo and span[0] < 0) span[0] = col;
+        if (i >= hi and span[1] < 0) span[1] = col;
+        const c = term.decodeChar(text[i..]);
+        const w: i32 = if (c.cp == '\t') @intCast(tab - @as(usize, @intCast(col)) % tab) else term.charWidth(c.cp);
+        const at = col - @as(i32, @intCast(left));
+        if (at + w > b.w) break;
+        const odd = c.cp < ' ' or c.cp == 0x7f or (c.cp >= 0x80 and c.cp < 0xa0);
+        if (w > 0 and at >= 0 and c.cp != ' ' and c.cp != '\t') if (a.cell(b.x + at, b.y)) |q| {
+            q.* = .{ .cp = if (odd) '·' else c.cp, .style = a.codeStyle(kinds[i]) };
+            if (w == 2) if (a.cell(b.x + at + 1, b.y)) |z| {
+                z.* = .{ .cp = 0, .style = q.style };
+            };
+        };
+        col += w;
+        i += c.len;
+    }
+    if (span[0] < 0) span[0] = col;
+    if (span[1] < 0) span[1] = col;
+    for (&span) |*x| x.* = std.math.clamp(x.* - @as(i32, @intCast(left)), 0, @max(b.w, 0));
+    return span;
+}
+
+fn baseLine(base: []const u8, starts: []const usize, l: usize) []const u8 {
+    if (l >= starts.len) return "";
+    const end = if (l + 1 < starts.len) starts[l + 1] - 1 else base.len;
+    return std.mem.trimEnd(u8, base[starts[l]..end], "\r");
+}
+
+pub fn drawView(a: *App, d: *Doc, b: Box) void {
+    const f = a.th;
+    a.hit(b, .code);
+    const file = (known(a, d) catch null) orelse {
+        _ = a.put(b.x + 3, b.y, b.w - 4, f.faint, "Asking git…");
+        return;
+    };
+    const al = a.frame.allocator();
+    const base = file.base orelse "";
+    const side = split(a);
+    const rows = viewRows(a, file, side);
+    if (rows.len == 0) {
+        _ = a.put(b.x + 3, b.y + 1, b.w - 4, f.dim, "No changes since the last commit");
+        return;
+    }
+    if (d.view_seek) {
+        // Start at the change nearest to the cursor.
+        d.view_seek = false;
+        const line = d.buf.lineOf(@min(d.main().head, d.buf.len()));
+        for (rows, 0..) |r, i| if (r.b != null and r.b.? >= line) {
+            d.view_top = i -| @as(usize, @intCast(@divFloor(b.h, 3)));
+            break;
+        };
+    }
+    const digits: i32 = @intCast(@max(std.fmt.count("{d}", .{@max(std.mem.countScalar(u8, base, '\n') + 1, d.buf.lineCount())}), 3));
+    const half = @divFloor(b.w - 1, 2);
+    const room: usize = @intCast(@max((if (side) half else b.w - 1) - digits - 5, 1));
+    const beyond = if (d.view_wide <= room) 0 else d.view_wide + 4 - room;
+    d.view_left = @min(d.view_left, beyond);
+    // Without images the bar at the bottom needs a row of its own.
+    const h: usize = @intCast(@max(b.h - @intFromBool(beyond > 0 and a.set.scrollbar and !a.t.graphics), 1));
+    d.view_top = @min(d.view_top, rows.len -| h);
+    var starts: std.ArrayList(usize) = .empty;
+    starts.append(al, 0) catch return;
+    var p: usize = 0;
+    while (std.mem.findScalarPos(u8, base, p, '\n')) |i| {
+        starts.append(al, i + 1) catch return;
+        p = i + 1;
+    }
+    var tmp: [doc_mod.lex_limit]u8 = undefined;
+    for (rows[d.view_top..][0..@min(h, rows.len - d.view_top)], 0..) |r, i| {
+        const y = b.y + @as(i32, @intCast(i));
+        const row_box: Box = .{ .x = b.x, .y = y, .w = b.w - 1, .h = 1 };
+        a.hit(row_box, .{ .git = .{ .view_row = d.view_top + i } });
+        if (r.kind == .gap) {
+            const px = a.px(row_box);
+            a.shape(.under, .{ .x = px.x + a.u(), .y = px.y + 2, .w = px.w - a.u(), .h = px.h - 4 }, @splat(3 * a.u()), f.bg.mix(f.fg, 0.045));
+            const s = a.print("{d} unchanged line{s}", .{ r.n, if (r.n == 1) "" else "s" });
+            _ = a.put(b.x + digits + 4, y, b.w - 6, f.faint, s);
+            continue;
+        }
+        const old: ?[]const u8 = if (r.a) |l| baseLine(base, starts.items, l) else null;
+        const new: ?[]const u8 = if (r.b) |l| al.dupe(u8, d.lineHead(@min(l, d.buf.lineCount() - 1), &tmp)) catch "" else null;
+        // The part of a changed line that is different.
+        var lo: usize = 0;
+        var tail: usize = 0;
+        const both = r.kind == .pair and old != null and new != null;
+        if (both) {
+            const m = @min(old.?.len, new.?.len);
+            while (lo < m and old.?[lo] == new.?[lo]) lo += 1;
+            while (tail < m - lo and old.?[old.?.len - 1 - tail] == new.?[new.?.len - 1 - tail]) tail += 1;
+            while (lo > 0 and lo < m and new.?[lo] & 0xc0 == 0x80) lo -= 1;
+        }
+        const state = if (r.b) |l| d.stateAt(l) else syntax.State{};
+        if (side) {
+            side_: for ([_]bool{ true, false }) |left| {
+                const s = (if (left) old else new) orelse {
+                    const e = a.px(.{ .x = if (left) b.x else b.x + half + 1, .y = y, .w = half - @intFromBool(!left), .h = 1 });
+                    a.shape(.under, e, @splat(0), f.bg.mix(f.fg, 0.025));
+                    continue :side_;
+                };
+                drawLine(a, d, .{ .x = if (left) b.x else b.x + half + 1, .y = y, .w = half - @intFromBool(!left), .h = 1 }, digits, (if (left) r.a else r.b).?, s, state, if (r.kind == .same) null else !left, if (both) .{ lo, s.len - tail } else null);
+            }
+        } else {
+            const s = new orelse old.?;
+            drawLine(a, d, row_box, digits, r.b orelse r.a.?, s, state, if (r.kind == .same) null else r.kind == .new, null);
+        }
+    }
+    a.addBar(.{ .of = .changes }, a.column(b), false, d.view_top, rows.len -| h, @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(@max(rows.len, 1))));
+    const past = if (d.view_wide <= room) 0 else d.view_wide + 4 - room;
+    a.addBar(.{ .of = .changes_x }, a.lane(.{ .x = b.x, .y = b.y + b.h - 1, .w = b.w - 1, .h = 1 }), true, d.view_left, past, @as(f32, @floatFromInt(room)) / @as(f32, @floatFromInt(room + past)));
+}
+
+fn drawLine(a: *App, d: *Doc, b: Box, digits: i32, number: usize, s: []const u8, state: syntax.State, new: ?bool, part: ?[2]usize) void {
+    const f = a.th;
+    const ink = if (new) |n| (if (n) f.good else f.failure) else f.number;
+    if (new != null) a.shape(.under, a.px(b), @splat(0), f.bg.mix(ink, 0.13));
+    const num = a.print("{d}", .{number + 1});
+    _ = a.put(b.x + 1 + digits - @as(i32, @intCast(num.len)), b.y, digits, if (new != null) f.bg.mix(ink, 0.75) else f.number, num);
+    if (new) |n| _ = a.put(b.x + digits + 2, b.y, 1, ink, if (n) "+" else "-");
+    const at: Box = .{ .x = b.x + digits + 4, .y = b.y, .w = b.w - digits - 5, .h = 1 };
+    const lo, const hi = part orelse .{ 0, 0 };
+    var wide: usize = 0;
+    for (s) |c| wide += if (c == '\t') d.indent - wide % d.indent else @intFromBool(c & 0xc0 != 0x80);
+    d.view_wide = @max(d.view_wide, wide);
+    const cols = drawSource(a, at, d.lang, state, s, d.indent, d.view_left, lo, hi);
+    if (part != null and cols[1] > cols[0]) a.shape(.under, a.px(.{ .x = at.x + cols[0], .y = b.y, .w = cols[1] - cols[0], .h = 1 }), @splat(2 * a.u()), f.bg.mix(ink, 0.34));
+}
+
+pub fn pressView(a: *App, d: *Doc, code: u21, mods: term.Mods) bool {
+    if (!mods.none()) return false;
+    const page: usize = @intCast(@max(a.code.h - 2, 1));
+    switch (code) {
+        key.up => d.view_top -|= 1,
+        key.down => d.view_top += 1,
+        key.page_up => d.view_top -|= page,
+        key.page_down => d.view_top += page,
+        key.home => d.view_top = 0,
+        key.end => d.view_top = std.math.maxInt(u32),
+        key.enter, key.escape => leave(a, d),
+        else => return false,
+    }
+    return true;
+}
