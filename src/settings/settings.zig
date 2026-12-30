@@ -57,6 +57,15 @@ pub const Settings = struct {
     reopen: bool = true,
     search_case: enum { smart, ignore, match } = .smart,
 
+    edit_prediction_provider: enum { none, zed } = .none,
+    show_edit_predictions: bool = true,
+    prediction_mode: enum { eager, subtle } = .eager,
+    prediction_debounce: i32 = 0,
+    prediction_context: bool = true,
+    prediction_button: bool = true,
+    disable_ai: bool = false,
+    rename_jumps: bool = true,
+
     lsp: bool = true,
     completion: bool = true,
     call_brackets: bool = true,
@@ -75,6 +84,7 @@ pub const Settings = struct {
     side_open: bool = true,
     side_right: bool = false,
     side_width: i32 = 30,
+    side_card: bool = true,
     hidden: bool = true,
     tabs: bool = true,
     minimap: bool = true,
@@ -140,6 +150,7 @@ pub const sections = [_]Section{
     .{ .page = .git, .title = "Git" },
     .{ .page = .git, .title = "Beside the text" },
     .{ .page = .languages, .title = "Language servers" },
+    .{ .page = .languages, .title = "Edit predictions" },
     .{ .page = .languages, .title = "Diagnostics" },
     .{ .page = .languages, .title = "Inlay hints" },
     .{ .page = .languages, .title = "Documentation" },
@@ -249,6 +260,14 @@ pub const infos = [_]Info{
     .{ .field = "call_brackets", .page = .languages, .section = "Language servers", .title = "Brackets after functions", .about = "A suggested function is followed by ( ), with the cursor inside" },
     .{ .field = "parameters", .page = .languages, .section = "Language servers", .title = "Show parameters while typing", .about = "A box above the call; its key shows it at any time" },
     .{ .field = "format_on_save", .page = .languages, .section = "Language servers", .title = "Format on save", .about = "With the language server's own formatter" },
+    .{ .field = "rename_jumps", .page = .languages, .section = "Edit predictions", .title = "Follow a changed name", .about = "Tab goes to its other places in the file and changes them; works without Zed" },
+    .{ .field = "edit_prediction_provider", .page = .languages, .section = "Edit predictions", .title = "Zeta provider", .about = "Sends code to Zed when signed in", .labels = &.{ "None", "Zed" } },
+    .{ .field = "show_edit_predictions", .page = .languages, .section = "Edit predictions", .title = "Predict automatically", .about = "When off, use Predict edit at cursor" },
+    .{ .field = "prediction_mode", .page = .languages, .section = "Edit predictions", .title = "Preview", .about = "Subtle previews appear while you hold Alt", .labels = &.{ "Eager", "Subtle" } },
+    .{ .field = "prediction_debounce", .page = .languages, .section = "Edit predictions", .title = "Delay after typing", .about = "Wait before asking Zed", .max = 2000, .step = 50, .unit = " ms" },
+    .{ .field = "prediction_context", .page = .languages, .section = "Edit predictions", .title = "Read files that are not open", .about = "Sends definitions of names near the cursor from anywhere in the project" },
+    .{ .field = "prediction_button", .page = .languages, .section = "Edit predictions", .title = "Zeta status button", .about = "Account, usage and predictions menu" },
+    .{ .field = "disable_ai", .page = .languages, .section = "Edit predictions", .title = "Disable AI", .about = "Stop the Zed client and clear prediction history" },
     .{ .field = "inline_errors", .page = .languages, .section = "Diagnostics", .title = "Messages in the text", .about = "At the end of the line they are about", .labels = &.{ "Off", "Errors", "All" } },
     .{ .field = "inlay_hints", .page = .languages, .section = "Inlay hints", .title = "Inlay hints", .about = "Types and parameter names between the text" },
     .{ .field = "hover", .page = .languages, .section = "Documentation", .title = "Show on hover", .about = "Rest the mouse on a name" },
@@ -264,6 +283,7 @@ pub const infos = [_]Info{
     .{ .field = "side_right", .page = .panels, .section = "Project panel", .title = "Sidebar on the right", .about = "Or drag its title across" },
     .{ .field = "side_width", .page = .panels, .section = "Project panel", .title = "Sidebar width", .about = "Or drag its edge", .min = 14, .max = 100, .step = 2 },
     .{ .field = "update_imports", .page = .panels, .section = "Project panel", .title = "Update imports", .about = "When a file is renamed or moved in the sidebar" },
+    .{ .field = "side_card", .page = .panels, .section = "Project panel", .title = "Sidebar as a card", .about = "Rounded and in a colour of its own; otherwise only a line sets it apart" },
     .{ .field = "hidden", .page = .panels, .section = "Project panel", .title = "Hidden files", .about = "List names that start with a dot" },
 };
 
@@ -379,6 +399,10 @@ pub const Store = struct {
     theme: []const u8 = theme.default_name,
     colors: std.ArrayList(Changed) = .empty,
     keys: std.ArrayList(Keys) = .empty,
+    prediction_globs: []const []const u8 = &.{},
+    prediction_scopes: []const []const u8 = &.{},
+    prediction_languages: std.StringHashMapUnmanaged(bool) = .empty,
+    prediction_revision: usize = 0,
     /// Empty means the default.
     texts: std.EnumArray(Text, []const u8) = .initFill(""),
     /// What applies when the file says nothing.
@@ -429,6 +453,21 @@ pub const Store = struct {
         set.* = s.base;
         s.colors = .empty;
         s.keys = .empty;
+        s.prediction_revision +%= 1;
+        s.prediction_languages = .empty;
+        if (o.get("prediction_languages")) |v| if (v == .object) {
+            var it = v.object.iterator();
+            while (it.next()) |e| if (e.value_ptr.* == .bool) {
+                try s.prediction_languages.put(a, try a.dupe(u8, e.key_ptr.*), e.value_ptr.bool);
+            };
+        };
+        for ([_][]const u8{ "prediction_disabled_globs", "edit_predictions_disabled_in" }, [_]*[]const []const u8{ &s.prediction_globs, &s.prediction_scopes }) |name, dst| {
+            var list: std.ArrayList([]const u8) = .empty;
+            if (o.get(name)) |v| if (v == .array) {
+                for (v.array.items) |x| if (x == .string and x.string.len > 0) try list.append(a, try a.dupe(u8, x.string));
+            };
+            dst.* = list.items;
+        }
         s.theme = theme.default_name;
         for (std.enums.values(Text)) |t| s.texts.set(t, if (o.get(@tagName(t))) |v| (if (v == .string) try a.dupe(u8, v.string) else "") else "");
         for (infos) |i| if (o.get(i.field)) |v| switch (v) {
@@ -478,6 +517,24 @@ pub const Store = struct {
             try j.objectField(@tagName(t));
             try j.write(s.texts.get(t));
         };
+        if (s.prediction_languages.count() != 0) {
+            try j.objectField("prediction_languages");
+            try j.beginObject();
+            var it = s.prediction_languages.iterator();
+            while (it.next()) |e| {
+                try j.objectField(e.key_ptr.*);
+                try j.write(e.value_ptr.*);
+            }
+            try j.endObject();
+        }
+        if (s.prediction_globs.len != 0) {
+            try j.objectField("prediction_disabled_globs");
+            try j.write(s.prediction_globs);
+        }
+        if (s.prediction_scopes.len != 0) {
+            try j.objectField("edit_predictions_disabled_in");
+            try j.write(s.prediction_scopes);
+        }
         const plain = s.base;
         inline for (S.field_names, S.field_types) |n, T| if (@field(set, n) != @field(plain, n)) {
             try j.objectField(n);
@@ -656,4 +713,31 @@ test "settings survive a round trip and nonsense is skipped" {
     try t.expectEqual(null, again.colorsOf("Nord").get(.type));
     try t.expectEqual(1, again.keysOf("open").?.len);
     try t.expectError(error.SyntaxError, again.read("[1]", &set2));
+}
+
+test "Zeta needs opt-in and its language, path and scope rules survive a round trip" {
+    const t = std.testing;
+    var s: Store = .init(t.allocator, t.io, null);
+    defer s.deinit();
+    var set: Settings = .{};
+    try t.expect(set.edit_prediction_provider == .none);
+    try s.read(
+        \\{"edit_prediction_provider":"zed","prediction_mode":"subtle","prediction_debounce":250,
+        \\"prediction_disabled_globs":["test/**"],"edit_predictions_disabled_in":["string"],
+        \\"prediction_languages":{"Zig":false,"Rust":true},"show_edit_predictions":false}
+    , &set);
+    var out: Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    try s.write(set, &out.writer);
+    var again: Store = .init(t.allocator, t.io, null);
+    defer again.deinit();
+    var copy: Settings = .{};
+    try again.read(out.written(), &copy);
+    try t.expectEqual(set, copy);
+    try t.expect(copy.edit_prediction_provider == .zed and copy.prediction_mode == .subtle);
+    try t.expectEqual(250, copy.prediction_debounce);
+    try t.expect(!again.prediction_languages.get("Zig").?);
+    try t.expect(again.prediction_languages.get("Rust").?);
+    try t.expectEqualStrings("test/**", again.prediction_globs[0]);
+    try t.expectEqualStrings("string", again.prediction_scopes[0]);
 }

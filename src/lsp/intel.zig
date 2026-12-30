@@ -1,6 +1,7 @@
 //! What language servers know about the code, and how it is shown: errors,
 //! types between the text, documentation, completions and jumps.
 const std = @import("std");
+const links = @import("links.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -141,7 +142,7 @@ const Same = struct {
     /// The cursor that was asked about.
     asked: struct { doc: usize = 0, version: u64 = 0, pos: usize = 0 } = .{},
 
-    fn around(s: *const Same, d: *const Doc, pos: usize) bool {
+    pub fn around(s: *const Same, d: *const Doc, pos: usize) bool {
         if (s.doc != d.uid or s.version != d.version) return false;
         for (s.list.items) |x| if (pos >= x[0] and pos <= x[1]) return true;
         return false;
@@ -155,6 +156,7 @@ pub const State = struct {
     client: lsp.Client,
     watch: watching.Watch = .{},
     card: ?Card = null,
+    link: links.Link = .{},
     /// Where the documentation card was drawn, in pixels.
     card_box: Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     /// When the mouse last moved, until something was asked about it.
@@ -180,6 +182,7 @@ pub const State = struct {
 
     pub fn deinit(s: *State, gpa: Allocator) void {
         s.watch.clear(gpa);
+        s.link.deinit(gpa);
         s.closeCard(gpa);
         s.closeComp(gpa);
         s.closeSig(gpa);
@@ -279,8 +282,13 @@ fn wantSame(a: *App) ?*Doc {
     const s = &a.intel.same;
     if (!a.set.occurrences or a.focus != .code or a.intel.comp != null) return null;
     const d = a.doc() orelse return null;
-    if (d.view != .text or d.sels.items.len != 1 or !d.main().empty()) return null;
+    if (d.view != .text or d.sels.items.len != 1) return null;
     const pos = d.main().head;
+    // A whole name can be selected, to type another over it.
+    if (!d.main().empty()) {
+        const w = d.wordAt(pos);
+        if (w.lo() != d.main().lo() or w.hi() != d.main().hi()) return null;
+    }
     if (s.asked.doc == d.uid and s.asked.version == d.version and s.asked.pos == pos) return null;
     return if (quietServer(d, .marks) != null and d.sent == d.version) d else null;
 }
@@ -371,7 +379,7 @@ pub fn tick(a: *App) !bool {
     // The mouse has come to rest on something.
     if (st.rested != 0 and now - st.rested >= a.set.hover_delay) {
         st.rested = 0;
-        if (a.set.hover and (a.focus == .code or a.focus == .tree or a.focus == .git) and a.drag == .none and !st.menu and st.comp == null) try pointed(a);
+        if (a.set.hover and !a.ctrl and (a.focus == .code or a.focus == .tree or a.focus == .git) and a.drag == .none and !st.menu and st.comp == null) try pointed(a);
     }
     if (st.save_doc != 0 and now > st.save_until) {
         // The formatter takes too long; saving matters more.
@@ -502,6 +510,7 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
     }
     const q = s.answered(int(id) orelse return false) orelse return false;
     if (get(m, "error")) |e| {
+        if (q.kind == .prediction_context or q.kind == .prediction_type) return @import("../zeta/related.zig").answered(a, q, null);
         s.addLog(str(get(e, "message")) orelse "error");
         if (q.kind == .rename or q.kind == .format or q.kind == .action) a.say(true, "{s}", .{str(get(e, "message")) orelse "The language server refused"});
         if (q.kind == .initialize) s.state = .failed;
@@ -513,7 +522,7 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
         .initialize => {
             const caps = get(r, "capabilities");
             s.utf16 = !std.mem.eql(u8, str(get(caps, "positionEncoding")) orelse "utf-16", "utf-8");
-            const table = [_]struct { []const u8, lsp.Kind }{ .{ "hoverProvider", .hover }, .{ "inlayHintProvider", .hints }, .{ "completionProvider", .completion }, .{ "definitionProvider", .definition }, .{ "referencesProvider", .references }, .{ "documentFormattingProvider", .format }, .{ "renameProvider", .rename }, .{ "signatureHelpProvider", .signature }, .{ "codeActionProvider", .actions }, .{ "documentSymbolProvider", .symbols }, .{ "workspaceSymbolProvider", .all_symbols }, .{ "documentHighlightProvider", .marks } };
+            const table = [_]struct { []const u8, lsp.Kind }{ .{ "hoverProvider", .hover }, .{ "inlayHintProvider", .hints }, .{ "completionProvider", .completion }, .{ "definitionProvider", .definition }, .{ "typeDefinitionProvider", .prediction_type }, .{ "referencesProvider", .references }, .{ "documentFormattingProvider", .format }, .{ "renameProvider", .rename }, .{ "signatureHelpProvider", .signature }, .{ "codeActionProvider", .actions }, .{ "documentSymbolProvider", .symbols }, .{ "workspaceSymbolProvider", .all_symbols }, .{ "documentHighlightProvider", .marks } };
             s.caps = .empty;
             for (table) |t| if (get(caps, t[0])) |x| if (x != .null and !(x == .bool and !x.bool)) s.caps.insert(t[1]);
             for ([_][]const u8{ "completionProvider", "codeActionProvider" }, [_]lsp.Kind{ .resolve, .action }) |name, kind| if (get(get(caps, name), "resolveProvider")) |x| if (x == .bool and x.bool) s.caps.insert(kind);
@@ -548,6 +557,7 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
                 break :blk .{ w.lo(), w.hi() };
             };
             const by_key = a.intel.card != null and a.intel.card.?.by_key;
+            if (a.ctrl and !by_key) return false;
             const from = a.look(if (by_key) a.p else a.hover_in orelse a.p);
             defer _ = a.look(from);
             if (!by_key) {
@@ -635,6 +645,8 @@ fn message(a: *App, s: *lsp.Server, v: std.json.Parsed(Value)) !bool {
             to.select(.at(rangeOf(to, span, s.utf16)[0]));
             to.reveal = .center;
         },
+        .prediction_context, .prediction_type => return @import("../zeta/related.zig").answered(a, q, r),
+        .link => return links.answered(a, q, r, s.utf16),
         .symbols => if (a.doc()) |d| if (d.uid == q.doc) try picker.answered(a, r, false, s.utf16),
         .marks => {
             const d = docOf(a, q.doc) orelse return false;

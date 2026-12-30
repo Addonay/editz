@@ -2,6 +2,8 @@
 //! terminal text; everything around it is drawn as images below it. What the
 //! window does is in the files beside this one, listed at the end of `App`.
 const std = @import("std");
+const own_window = @import("window.zig");
+const links = @import("../lsp/links.zig");
 const view = @import("../preview/view.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -165,6 +167,9 @@ pub const App = struct {
     pics: pictures.Store,
     menu: menu.State = .{},
     intel: intel.State,
+    zeta: @import("../zeta/zeta.zig").State = .{},
+    follow: @import("follow.zig").State = .{},
+    splices: @import("splice.zig").State = .{},
     git: git.Repo,
     changes: changes.State = .{},
     state_dir: ?[]const u8,
@@ -263,6 +268,11 @@ pub const App = struct {
     chord: bool = false,
     /// The mouse was used, so its place is known.
     moused: bool = false,
+    /// The mouse was used after the keyboard.
+    pointing: bool = false,
+    /// The row below the sidebar.
+    side_end: i32 = 0,
+    ctrl: bool = false,
     click: struct { at: i64 = 0, x: i32 = 0, y: i32 = 0, n: u32 = 0 } = .{},
     bars: std.ArrayList(Bar) = .empty,
     /// The scrollbar being dragged.
@@ -356,6 +366,8 @@ pub const App = struct {
         a.t.wake = -1;
         a.git.deinit();
         a.changes.deinit(a.gpa);
+        a.zeta.deinit(a.gpa);
+        a.follow.names.deinit(a.gpa);
         a.intel.deinit(a.gpa);
         for (a.closed.items) |x| a.gpa.free(x);
         a.closed.deinit(a.gpa);
@@ -474,14 +486,27 @@ pub const App = struct {
 
     // ---- main loop ---------------------------------------------------------
 
+    /// The window is called after the project and the file.
+    fn nameWindow(a: *App) !void {
+        var buf: [300]u8 = undefined;
+        var w: Io.Writer = .fixed(&buf);
+        const folder = std.fs.path.basename(a.root);
+        w.writeAll(if (folder.len > 0) folder else "/") catch {};
+        if (a.doc()) |d| w.print(" — {s}", .{d.name()}) catch {};
+        try a.t.setTitle(w.buffered());
+    }
+
     pub fn loop(a: *App) !void {
         errdefer a.rescue();
+        _ = try @import("../zeta/zeta.zig").tick(a);
         while (!a.quit) {
+            try a.nameWindow();
             try a.draw();
             const now = a.t.now();
             var wait: i32 = 1000;
             if (a.msg_len > 0) wait = @intCast(std.math.clamp(a.msg_until - now, 1, 1000));
             if (a.busy()) wait = 60;
+            wait = @min(wait, a.zeta.patience(now), a.follow.patience(now));
             if (a.mapLate() or a.drag == .page or a.drag == .block or a.drag == .select or a.drag == .words or a.drag == .lines) wait = 40;
             if (a.set.autosave == .delay) for (a.docs.items) |d| if (canAutosave(d)) {
                 wait = @min(wait, 200);
@@ -600,6 +625,12 @@ pub const App = struct {
             }
         }
         if (try intel.tick(a)) changed = true;
+        if (try @import("follow.zig").tick(a)) changed = true;
+        if (try @import("../zeta/zeta.zig").tick(a)) changed = true;
+        if (links.update(a) catch false) {
+            try a.pointer();
+            changed = true;
+        }
         if (try notebook.tick(a)) changed = true;
         if (try runner.tick(a)) changed = true;
         if (a.pics.news()) changed = true;
@@ -728,13 +759,7 @@ pub const App = struct {
         return std.ascii.eqlIgnoreCase(a.env.get("TERM_PROGRAM") orelse "", "ghostty");
     }
     pub fn newWindow(a: *App, path: []const u8) !void {
-        const al = a.frame.allocator();
-        const exe = if (a.env.get("GHOSTTY_BIN_DIR")) |d| try std.fs.path.join(al, &.{ d, "ghostty" }) else "ghostty";
-        const own = try std.process.executablePathAlloc(a.io, al);
-        // It has to outlive this window.
-        var child = try std.process.spawn(a.io, .{ .argv = &.{ "setsid", "-f", exe, "-e", own, path }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
-        const end = try child.wait(a.io);
-        if (end != .exited or end.exited != 0) return error.NotStarted;
+        try own_window.open(a.io, a.frame.allocator(), a.env, &.{ "--", path });
     }
 
     // ---- what is in files of its own ---------------------------------------
@@ -815,6 +840,7 @@ pub const App = struct {
     pub const pointer = @import("mouse.zig").pointer;
     pub const divideShape = @import("mouse.zig").divideShape;
     pub const textAt = @import("mouse.zig").textAt;
+    pub const charAt = @import("mouse.zig").charAt;
     pub const inGutter = @import("mouse.zig").inGutter;
     pub const mouseEvent = @import("mouse.zig").mouseEvent;
     pub const lift = @import("mouse.zig").lift;
@@ -879,6 +905,7 @@ pub const App = struct {
     pub const sideBar = @import("sidebar.zig").sideBar;
     pub const indentRow = @import("sidebar.zig").indentRow;
     pub const ring = @import("sidebar.zig").ring;
+    pub const corners = @import("sidebar.zig").corners;
     pub const drawName = @import("sidebar.zig").drawName;
     pub const sideEdge = @import("sidebar.zig").sideEdge;
 

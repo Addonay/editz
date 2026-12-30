@@ -4,6 +4,7 @@ const canvas = @import("../screen/canvas.zig");
 const intel = @import("../lsp/intel.zig");
 const changes = @import("../git/changes.zig");
 const Rect = canvas.Rect;
+const Color = canvas.Color;
 
 const App = @import("ui.zig").App;
 const BarId = @import("ui.zig").BarId;
@@ -11,8 +12,11 @@ const Box = @import("ui.zig").Box;
 
 pub fn drawSide(a: *App, b: Box) void {
     const r = a.toEdge(b);
-    if (!std.meta.eql(a.th.card, a.th.bg)) a.shape(.card, r, @splat(0), a.th.card);
-    a.shape(.card, .{ .x = if (a.set.side_right) r.x else r.right() - 1, .y = r.y, .w = 1, .h = r.h }, @splat(0), a.th.border);
+    a.side_end = b.y + b.h;
+    const round = roundness(a);
+    // The outer side goes on to the edge of the window.
+    if (!std.meta.eql(a.th.card, a.th.bg)) a.shape(.card, r, if (a.set.side_right) .{ round, 0, 0, round } else .{ 0, round, round, 0 }, a.th.card);
+    if (!a.set.side_card) a.shape(.card, .{ .x = if (a.set.side_right) r.x else r.right() - 1, .y = r.y, .w = 1, .h = r.h }, @splat(0), a.th.border);
     a.hit(b, .side_head);
     if (!a.set.git or a.git.state != .ready) a.side = .files;
     const focused = a.focus == .tree;
@@ -70,8 +74,8 @@ pub fn drawSide(a: *App, b: Box) void {
         const mark = if (a.set.git and a.set.git_status) a.git.markOf(e.path, e.dir) else .none;
         if (mark == .ignored) e.quiet = true;
         const current = open != null and std.mem.eql(u8, open.?, e.path);
-        if (current) a.shape(.tree, if (focused and i == a.row) a.px(line) else p, @splat(0), a.th.active) else if (a.hovered(.{ .row = i })) a.shape(.tree, p, @splat(0), a.th.hover);
-        if (focused and i == a.row) a.ring(line);
+        if (current) a.shape(.tree, if (focused and i == a.row) a.px(line) else p, corners(a, line), a.th.active) else if (a.hovered(.{ .row = i })) a.shape(.tree, p, corners(a, line), a.th.hover);
+        if (focused and i == a.row) a.ring(line, if (current) a.th.active else if (a.hovered(.{ .row = i })) a.th.hover else a.th.card);
         var x = a.indentRow(line, e.depth);
         const end = line.x + line.w - 1;
         if (a.showIcons()) {
@@ -104,8 +108,18 @@ pub fn indentRow(_: *App, line: Box, depth: u16) i32 {
     return line.x + 1 + @min(@as(i32, depth) * 2, @divFloor(line.w, 2));
 }
 
+fn roundness(a: *App) f32 {
+    return if (a.set.side_card and a.t.graphics) 12 * a.u() else 0;
+}
+/// A row follows the corners of the sidebar.
+pub fn corners(a: *App, line: Box) [4]f32 {
+    const top = if (line.y == 0) roundness(a) else 0;
+    const low = if (line.y + line.h == a.side_end) roundness(a) else 0;
+    return if (a.set.side_right) .{ top, 0, 0, low } else .{ 0, top, low, 0 };
+}
+
 /// Around the row in the sidebar that has the keyboard.
-pub fn ring(a: *App, line: Box) void {
+pub fn ring(a: *App, line: Box, inside: Color) void {
     var r = a.px(line);
     if (line.x + line.w >= a.t.cols) {
         // Also over what is left of the window beside the last column.
@@ -114,6 +128,13 @@ pub fn ring(a: *App, line: Box) void {
     }
     if (!a.t.graphics) return a.shape(.tree, r, @splat(0), a.th.card.mix(a.th.tree.ring, 0.45));
     const t = @max(@round(a.u()), 1);
+    const round = corners(a, line);
+    if (round[0] + round[1] + round[2] + round[3] > 0) {
+        a.shape(.tree, r, round, a.th.tree.ring);
+        var inner = round;
+        for (&inner) |*x| x.* = @max(x.* - t, 0);
+        return a.shape(.tree, .{ .x = r.x + t, .y = r.y + t, .w = r.w - 3 * t, .h = r.h - 2 * t }, inner, inside);
+    }
     for ([_]Rect{
         .{ .x = r.x, .y = r.y, .w = r.w, .h = t },
         .{ .x = r.x, .y = r.bottom() - t, .w = r.w, .h = t },
@@ -128,7 +149,7 @@ pub fn drawName(a: *App, line: Box, depth: u16) void {
     const s = std.mem.trim(u8, a.name_in.buf.items, " ");
     const dir = a.naming.?.dir or std.mem.endsWith(u8, s, "/");
     var x = a.indentRow(line, depth);
-    a.ring(line);
+    a.ring(line, a.th.card);
     if (a.showIcons()) {
         a.icon(.tree, x, line.y, std.fs.path.basename(s), if (dir) false else null, false);
         x += 3;

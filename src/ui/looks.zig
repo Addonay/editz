@@ -39,7 +39,7 @@ pub fn themeIndex(a: *App) !usize {
 /// Work out every colour again.
 pub fn retheme(a: *App) !void {
     const spec = a.themes.items[a.preview orelse try a.themeIndex()];
-    a.th = .init(a.base(), spec, a.set.own_background, a.store.colorsOf(spec.name), a.set.rainbow);
+    a.th = .init(a.base(), spec, a.set.own_background, a.store.colorsOf(spec.name), a.set.rainbow, a.set.side_card);
     const plain = spec.colors.get(.background) == null and a.store.colorsOf(spec.name).get(.background) == null;
     try a.t.setColors(if (a.set.own_background and !plain) a.th.bg else null, if (plain) null else a.th.cursor);
     a.p.map_hash = 0;

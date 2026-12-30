@@ -46,10 +46,14 @@ pub fn draw(a: *App) !void {
     a.g.clear();
     a.t.clear();
     a.cursor = null;
+    if (a.zeta.current) |*prediction| prediction.virtual_rows = 0;
+    a.follow.shown = false;
+    a.splices.len = 0;
     const cols: i32 = @intCast(a.t.cols);
     const rows: i32 = @intCast(a.t.rows);
     if (a.focus != .name) a.naming = null;
-    a.t.watchKeys(a.focus == .pick and a.mode == .tabs) catch {};
+    const over_text = a.pointing and if (a.hover) |x| x == .code or x == .note else false;
+    a.t.watchKeys((a.focus == .pick and a.mode == .tabs) or over_text or a.zeta.ready) catch {};
     if (cols < 24 or rows < 6) {
         _ = a.put(0, 0, cols, a.th.dim, "Window too small");
         try a.t.beginFrame();
@@ -305,6 +309,7 @@ pub fn drawStatus(a: *App, b: Box) void {
     a.symButton(.under, left, b.y, .search, false, .{ .cmd = .grep }, "/");
     left += 4;
     left += a.drawServers(left, b.y) + 1;
+    right -= @import("../zeta/view.zig").status(a, right - 2, b.y);
     left += changes.drawBranch(a, left, b.y);
     left += runner.drawChip(a, left, b.y);
     const d = a.file() orelse {

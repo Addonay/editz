@@ -227,6 +227,11 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
         const end = if (p.md.len > 0) c.out_y else y;
         if (end > body.y and end < body.y + body.h) a.addBar(.{ .of = .out_x, .i = i }, a.below(.{ .x = body.x + left + 2, .y = end, .w = w - 4, .h = 1 }), true, c.out_left, c.out_wide -| out_room, @as(f32, @floatFromInt(out_room)) / @as(f32, @floatFromInt(@max(c.out_wide, 1))));
     }
+    // A replacement preview may need more rows than the edited cell has.
+    if (a.zeta.current != null or a.follow.aim != null) if (edited(d)) |cell| {
+        @import("../ui/follow.zig").draw(a, cell, .{ .x = body.x + left, .y = body.y, .w = w, .h = body.h });
+        @import("../zeta/view.zig").draw(a, cell, .{ .x = body.x + left, .y = body.y, .w = w, .h = body.h });
+    };
     if (total > h) a.addBar(.{ .of = .note }, a.column(body), false, n.top, total - h, @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(total)));
 }
 
@@ -269,6 +274,11 @@ pub fn show(a: *App, p: pictures.Source, r: canvas.Rect, body: canvas.Rect) bool
     const s = a.pics.get(p) orelse return false;
     return s.ready() and putShot(a, s, false, r, body);
 }
+/// The first pixel to show of a picture that starts at `start`, seen from `from`. Rounding can put
+/// `from` a little before the picture, which counts for several pixels when it is drawn smaller.
+pub fn cropStart(from: f32, start: f32, scale: f32, size: f32) f32 {
+    return std.math.clamp((from - start) * scale, 0, @max(size - 1, 0));
+}
 /// One that is ready: pixel for pixel when it has the size of `r`.
 pub fn putShot(a: *App, s: *pictures.Shot, exact: bool, r: canvas.Rect, body: canvas.Rect) bool {
     const x0 = @round(@max(r.x, body.x));
@@ -288,17 +298,17 @@ pub fn putShot(a: *App, s: *pictures.Shot, exact: bool, r: canvas.Rect, body: ca
         if (rows < 1) return false;
         const across = s.w / r.w;
         const down = s.h / r.h;
-        const sy = (y0 - r.y) * down;
-        const sx = (x0 - r.x) * across;
+        const sy = cropStart(y0, r.y, down, s.h);
+        const sx = cropStart(x0, r.x, across, s.w);
         x.y = @floor(y0 / a.t.ch) * a.t.ch;
         if (x.y < y0 - 0.5) x.y += a.t.ch;
         x.x = @round(x0 / a.t.cw) * a.t.cw;
         const cols = @max(@round((x1 - x0) / a.t.cw), 1);
         x.cols = @intFromFloat(cols);
         x.rows = @intFromFloat(rows);
-        x.sx = @intFromFloat(@min(sx, s.w - 1));
+        x.sx = @intFromFloat(sx);
         x.sw = @intFromFloat(@max(@min((x1 - x0) * across, s.w - sx), 1));
-        x.sy = @intFromFloat(@min(sy, s.h - 1));
+        x.sy = @intFromFloat(sy);
         x.sh = @intFromFloat(@max(@min(rows * a.t.ch * down, s.h - sy), 1));
     }
     // One place for each picture on a page, so number the copies.
@@ -336,4 +346,11 @@ pub fn flush(a: *App) !void {
 pub fn describe(a: *App, d: *Doc) []const u8 {
     const n = d.note orelse return "";
     return a.print("cell {d} of {d}", .{ @min(n.sel + 1, n.cells.items.len), n.cells.items.len });
+}
+
+test "a picture drawn smaller is not cut before its start" {
+    // The picture starts at 10.4 and the first row at 10, with three pixels for each one shown.
+    try std.testing.expectEqual(0, cropStart(10, 10.4, 3, 900));
+    try std.testing.expectEqual(30, cropStart(20, 10, 3, 900));
+    try std.testing.expectEqual(899, cropStart(500, 10, 3, 900));
 }

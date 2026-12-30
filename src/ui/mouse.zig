@@ -1,5 +1,6 @@
 //! What the mouse points at, clicks and drags.
 const std = @import("std");
+const links = @import("../lsp/links.zig");
 const view = @import("../preview/view.zig");
 const term = @import("../screen/term.zig");
 const doc_mod = @import("../text/doc.zig");
@@ -55,7 +56,7 @@ pub fn pointer(a: *App) !void {
                 const d = a.doc() orelse break :blk "default";
                 if (d.image != null) break :blk "default";
                 const from = a.p.text.x + @as(f32, @floatFromInt(a.p.code.x + a.p.gutter)) * a.p.text.cw;
-                break :blk if (d.view == .text and a.mouse.x < from) "default" else "text";
+                break :blk if (d.view == .text and a.mouse.x < from) "default" else if (links.shown(a, d) != null) "pointer" else "text";
             },
             .find_field, .replace_field, .name_field => "text",
             .side_edge => "ew-resize",
@@ -67,7 +68,7 @@ pub fn pointer(a: *App) !void {
                 else => "default",
             },
             .panel => |x| panel.pointer(x),
-            .note => |x| notebook.pointer(a, x),
+            .note => |x| if (a.ctrl and a.intel.link.leads()) "pointer" else notebook.pointer(a, x),
             .page => |x| switch (x) {
                 .code, .nothing => if (view.front(a) != null) "text" else "default",
                 else => "pointer",
@@ -91,15 +92,28 @@ pub fn divideShape(a: *App, e: panes.Edge) []const u8 {
 }
 
 pub fn textAt(a: *const App, d: *Doc) usize {
-    return placeAt(a, d).pos;
+    return placeAt(a, d, 0.4).pos;
+}
+/// The character under the mouse, if it is on the text.
+pub fn charAt(a: *const App, d: *Doc) ?usize {
+    if (a.mouse.x < a.p.text.x + @as(f32, @floatFromInt(a.p.code.x + a.p.gutter)) * a.p.text.cw) return null;
+    return placeAt(a, d, 0).pos;
 }
 /// The position there, and the column even where the row has no text.
-fn placeAt(a: *const App, d: *Doc) struct { pos: usize, x: isize } {
-    const y = @as(i32, @intFromFloat(@floor((a.mouse.y - a.p.text.y) / a.p.text.ch))) - a.p.code.y;
+fn placeAt(a: *const App, d: *Doc, round: f32) struct { pos: usize, x: isize } {
+    var y = @as(i32, @intFromFloat(@floor((a.mouse.y - a.p.text.y) / a.p.text.ch))) - a.p.code.y;
+    if (a.zeta.current) |c| {
+        const top = c.virtual_top - a.p.code.y;
+        if (c.at.id == d.uid and c.at.slot == a.p.slot and c.virtual_rows > 0 and y > top) {
+            if (y <= top + c.virtual_rows) return .{ .pos = d.main().head, .x = @intCast(d.colOf(d.main().head)) };
+            y -= c.virtual_rows;
+        }
+    }
     const row = d.skip + @as(usize, @intCast(std.math.clamp(y, 0, @max(a.p.code.h - 1, 0))));
     // Round to the nearest gap between characters.
-    const nudge: f32 = if (a.t.pixel_mouse) 0.4 else 0;
-    const x = @floor((a.mouse.x - a.p.text.x) / a.p.text.cw + nudge) - @as(f32, @floatFromInt(a.p.code.x + a.p.gutter));
+    const nudge: f32 = if (a.t.pixel_mouse) round else 0;
+    const cell = (a.mouse.x - a.p.text.x) / a.p.text.cw + nudge;
+    const x = @floor(a.splices.plain(cell, y + a.p.code.y)) - @as(f32, @floatFromInt(a.p.code.x + a.p.gutter));
     const at = folding.step(d, .{ .head = d.top, .y = 0 }, row, false);
     const col = @as(isize, @intCast(d.left)) + @as(isize, @intFromFloat(@max(x, 0)));
     return .{ .pos = folding.posOn(d, at, col), .x = col };
@@ -119,6 +133,9 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
     const c = a.cellAt();
     const act = a.hitAt();
     a.moused = true;
+    a.ctrl = m.mods.ctrl;
+    const first = !a.pointing;
+    if (!still) a.pointing = true;
     switch (m.kind) {
         .move => {
             if (a.drag != .none) {
@@ -140,7 +157,7 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
             a.over_gutter = beside;
             try a.pointer();
             const gone = changes.mouseMoved(a);
-            return intel.mouseMoved(a) or gone or !same or other;
+            return intel.mouseMoved(a) or gone or !same or other or (first and a.pointing);
         },
         .release => {
             const was = a.drag;
@@ -313,7 +330,7 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
             const d = a.doc() orelse return true;
             a.focus = .code;
             if (d.image != null or d.view != .text) return true;
-            const place = placeAt(a, d);
+            const place = placeAt(a, d, 0.4);
             const p = place.pos;
             if (m.button == .right) return true;
             if (m.button == .middle or (m.mods.alt and !m.mods.ctrl)) {
@@ -323,6 +340,7 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
             }
             if (m.button == .middle) return true;
             if (m.mods.ctrl) {
+                if (try links.follow(a)) return true;
                 d.select(.at(p));
                 d.reveal = .no;
                 return if (intel.ask(a, .definition, p)) true else |e| e;
@@ -363,7 +381,7 @@ pub fn dragTo(a: *App, d: *Doc) void {
     if (a.drag == .block) {
         const c = a.cellAt();
         if (c[0] == a.click.x and c[1] == a.click.y) return;
-        const to = placeAt(a, d);
+        const to = placeAt(a, d, 0.4);
         return d.selectBlock(a.block_from.pos, a.block_from.x, to.pos, to.x) catch {};
     }
     const p = a.textAt(d);

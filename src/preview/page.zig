@@ -380,10 +380,7 @@ pub fn click(a: *App, x: Act) !void {
         return;
     }
     if (std.mem.startsWith(u8, href, "https://") or std.mem.startsWith(u8, href, "http://")) {
-        const s = try a.frame.allocator().dupe(u8, href);
-        const t = std.Thread.spawn(.{}, browse, .{ a.gpa, a.io, try a.gpa.dupe(u8, s) }) catch return a.say(true, "Cannot open the browser", .{});
-        t.detach();
-        return a.say(false, "Opening {s}", .{s});
+        return openWeb(a, href);
     }
     if (std.mem.findScalar(u8, href, ':') != null) return a.say(false, "{s}", .{href});
     const al = a.frame.allocator();
@@ -401,6 +398,13 @@ pub fn click(a: *App, x: Act) !void {
     try a.openPath(full);
 }
 
+/// Show an address in the browser.
+pub fn openWeb(a: *App, url: []const u8) !void {
+    const s = try a.frame.allocator().dupe(u8, url);
+    const t = std.Thread.spawn(.{}, browse, .{ a.gpa, a.io, try a.gpa.dupe(u8, s) }) catch return a.say(true, "Cannot open the browser", .{});
+    t.detach();
+    return a.say(false, "Opening {s}", .{s});
+}
 fn browse(gpa: Allocator, io: Io, url: []u8) void {
     defer gpa.free(url);
     const r = std.process.run(gpa, io, .{ .argv = &.{ "xdg-open", url }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) }) catch return;

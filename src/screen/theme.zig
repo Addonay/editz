@@ -264,7 +264,7 @@ pub const Theme = struct {
     /// The colour each role ended up with.
     roles: std.EnumArray(Role, Color),
 
-    pub fn init(base: Base, spec: Spec, own_background: bool, changed: Colors, rainbow: bool) Theme {
+    pub fn init(base: Base, spec: Spec, own_background: bool, changed: Colors, rainbow: bool, lift: bool) Theme {
         var c = spec.colors;
         for (std.enums.values(Role)) |r| if (changed.get(r)) |x| c.set(r, x);
         const plain = spec.colors.get(.background) == null;
@@ -276,7 +276,10 @@ pub const Theme = struct {
         const accent = c.get(.accent) orelse own_accent orelse if (dark) Color.hex(0x5b9dff) else Color.hex(0x2563eb);
         // Opaque on purpose: terminals blend images in linear light, which
         // turns faint overlays much brighter than they were meant.
-        const card = c.get(.panel) orelse bg.mix(fg, if (dark) 0.075 else 0.035);
+        const raised = bg.mix(fg, if (dark) 0.075 else 0.035);
+        const chosen = c.get(.panel) orelse raised;
+        // Some themes give the sidebar the colour of the editor.
+        const card = if (lift and std.meta.eql(chosen, bg)) raised else chosen;
         const black = bg.luminance() < 0.06;
         var th: Theme = .{
             .dark = dark,

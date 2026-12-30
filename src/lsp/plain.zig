@@ -119,7 +119,14 @@ pub fn plainList(a: *App) void {
     var w: i32 = 24;
     for (c.items.items[c.top..][0..n]) |i| w = @max(w, term.width(str(get(c.list[i.index], "label")) orelse "") + 26);
     w = @min(w, 70);
-    const b = plainBox(a, at, w, @intCast(n), false);
+    const prediction = @import("../zeta/view.zig").completionRow(a, d);
+    if (prediction != null) w = @max(w, 42);
+    const b = plainBox(a, at, w, @intCast(n + @as(usize, @intFromBool(prediction != null))), false);
+    if (prediction) |label| {
+        const row: ui.Box = .{ .x = b.x, .y = b.y + @as(i32, @intCast(n)), .w = b.w, .h = 1 };
+        _ = a.put(row.x + 1, row.y, row.w - 2, a.th.accent, label);
+        a.hit(row, .{ .cmd = .zeta_accept });
+    }
     for (c.items.items[c.top..][0..n], c.top..) |it, i| {
         const v = c.list[it.index];
         const q: ui.Box = .{ .x = b.x, .y = b.y + @as(i32, @intCast(i - c.top)), .w = b.w, .h = 1 };

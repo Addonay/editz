@@ -1,5 +1,6 @@
 //! Code on screen: lines, cursors, selections, hints, problems and the minimap.
 const std = @import("std");
+const links = @import("../lsp/links.zig");
 const term = @import("../screen/term.zig");
 const canvas = @import("../screen/canvas.zig");
 const syntax = @import("../syntax/syntax.zig");
@@ -246,6 +247,15 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
                 a.hit(chip, act);
             }
         }
+        if (links.shown(a, d)) |r| if (r[0] < piece.to and r[1] > piece.from and !huge) {
+            const from = @max(r[0], piece.from);
+            var at = @max(l.see(textCol(d, l, from) + hintsUpTo(l, from)), 0);
+            const end = @min(l.see(colIn(d, l, @min(r[1], piece.to))), @as(isize, @intCast(width)));
+            while (at < end) : (at += 1) if (a.cell(x0 + @as(i32, @intCast(at)), y)) |q| {
+                q.style.fg = a.th.accent;
+                q.style.underline = true;
+            };
+        };
         const told = d.diags.items.len > 0 and !huge and a.drawDiags(d, l, x0, y, b.x + 1, digits, width);
         if (n == current and piece.last and !told and !a.passive and !huge and l.end > l.start) {
             const end = l.see(colIn(d, l, l.end) + hintsAt(l, l.end) + 6);
@@ -288,6 +298,8 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
     }
     changes.drawMarks(a, d, list.items, b.x, b.y);
     if (!a.passive) a.highlight(d, list.items, x0, b.y, width, home);
+    if (d.owner == null) @import("follow.zig").draw(a, d, .{ .x = x0, .y = b.y, .w = w, .h = h });
+    if (d.owner == null and a.zeta.current != null) @import("../zeta/view.zig").draw(a, d, .{ .x = x0, .y = b.y, .w = w, .h = h });
     a.drawBar(d, .{ .x = b.x + b.w - map_w - bar_w, .y = b.y, .w = map_w + bar_w, .h = b.h }, map_w, rows);
     const past = d.maxLeft(width);
     a.addBar(.{ .of = .code_x }, a.lane(.{ .x = x0, .y = b.y + b.h - 1, .w = w, .h = 1 }), true, d.left, past, @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(width + past)));
@@ -430,11 +442,13 @@ pub fn highlight(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width:
             }
         };
     }
-    if (one and !a.p.find_open) for (intel.sameOf(a, d)) |x| {
+    // A suggested name moves the rest of its line, and these would not follow.
+    const still = one and a.follow.aim == null and !@import("../zeta/view.zig").showing(a, d);
+    if (still and !a.p.find_open) for (intel.sameOf(a, d)) |x| {
         if (x[1] < lo or x[0] > hi) continue;
         for (lines) |l| if (a.span(d, l, x[0], x[1], x0, y0, width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.13));
     };
-    if (one and a.set.brackets and a.focus == .code) if (d.brackets()) |pair| for (pair) |p| for (lines) |l| if (p >= l.p.from and p < l.p.to) {
+    if (still and a.set.brackets and a.focus == .code) if (d.brackets()) |pair| for (pair) |p| for (lines) |l| if (p >= l.p.from and p < l.p.to) {
         if (a.span(d, l, p, p + 1, x0, y0, width)) |r| a.shape(.under, r, @splat(2 * k), a.th.bg.mix(a.th.fg, 0.32));
     };
     for (d.sels.items, 0..) |s, si| {

@@ -25,20 +25,44 @@ const explain = @import("ui.zig").App.explain;
 /// True when the screen may differ.
 pub fn event(a: *App, e: term.Event) !bool {
     switch (e) {
-        .text => |s| try a.typed(s),
+        .text => |s| {
+            a.pointing = false;
+            try a.typed(s);
+        },
         .paste => |s| {
             if (a.focus == .code) if (a.doc()) |d| if (d.binary or d.image != null) return false;
             try a.pasteText(s);
         },
-        .key => |k| try a.press(k.code, k.mods),
+        .key => |k| {
+            a.pointing = false;
+            try a.press(k.code, k.mods);
+        },
+        // The links under the mouse follow in `tick`.
+        .held => |code| {
+            if (code == key.left_alt or code == key.right_alt) {
+                a.zeta.alt = true;
+                return a.zeta.current != null;
+            }
+            if (code == key.left_ctrl or code == key.right_ctrl) a.ctrl = true;
+            return false;
+        },
         // Letting go of Ctrl takes the tab, as in Zed.
         .released => |code| {
+            if (code == key.left_alt or code == key.right_alt) {
+                a.zeta.alt = false;
+                return a.zeta.current != null;
+            }
+            if (code == key.left_ctrl or code == key.right_ctrl) a.ctrl = false;
             if (a.focus != .pick or a.mode != .tabs or (code != key.left_ctrl and code != key.right_ctrl)) return false;
             try picker.choose(a);
         },
         .mouse => |m| return a.mouseEvent(m),
         .focus => |on| {
             a.changes.focused = on;
+            if (!on) {
+                a.ctrl = false;
+                a.zeta.alt = false;
+            }
             a.git.stale = true;
             if (on) return a.checkDisk();
             if (a.set.autosave == .off or a.focus == .prompt) return false;
@@ -207,6 +231,8 @@ pub fn press(a: *App, code: u21, mods: term.Mods) !void {
     changes.closeCard(a);
     if (a.focus == .code) {
         if (try intel.press(a, code, mods)) return;
+        if (!a.chord and try @import("follow.zig").press(a, code, mods)) return;
+        if (!a.chord and try @import("../zeta/view.zig").press(a, code, mods)) return;
         a.intel.closeCard(a.gpa);
     }
     defer if (a.focus == .code) intel.moved(a);

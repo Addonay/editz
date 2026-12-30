@@ -336,6 +336,7 @@ pub fn accept(a: *App, i: usize) !void {
         before += @as(isize, @intCast(x.text.len)) - @as(isize, @intCast(x.hi - x.lo));
     };
     try d.complete(.{ .lo = lo, .hi = hi, .text = out.items }, extra);
+    if (a.zeta.ready) a.zeta.next_trigger = "lsp_completion_accepted";
     const base: usize = @intCast(@as(isize, @intCast(lo)) + before);
     if (stops.items.len > 0) {
         d.stops.clearRetainingCapacity();

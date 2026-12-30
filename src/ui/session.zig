@@ -99,6 +99,7 @@ pub fn leave(a: *App) !void {
     a.remember();
     a.home.shown = false;
     while (a.docs.items.len > 0) a.closeDoc(a.docs.items[a.docs.items.len - 1]);
+    a.zeta.clear(a.gpa);
     intel.close(a);
     a.intel.client.root = root;
     a.git.close();

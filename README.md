@@ -24,6 +24,17 @@ Release builds use LLVM, as Zig does by default: the self-hosted backend's outpu
 10 to 70 times slower on a 4 GB file. They leave out debug information, which would
 make them 19 MB instead of 3.3.
 
+## A window of its own
+
+```sh
+zig-out/bin/editz --install    # copies editz to ~/.local/bin and adds it to your apps
+editz --window some/folder     # or -w: the same window, from a terminal
+```
+
+The window is Ghostty with your own colours and font, but without its shortcuts and
+tabs, so every key reaches editz. Started from the desktop, it opens the project
+that you used last. Install again after a build to update it.
+
 ## Keys
 
 `Ctrl+P` or `F1` lists every command with its key. All of them can be changed
@@ -48,9 +59,9 @@ under Settings, Keymap.
 | `Alt+Shift+K` | delete lines |
 | `Ctrl+Enter` / `Ctrl+Shift+Enter` | new line below / above |
 | `Alt+Shift+Right`, `Alt+Shift+Left` | select more / less around the cursor |
-| `Alt+\` | go to the matching bracket |
+| `Ctrl+Shift+\` or `Alt+\` with Zeta off | go to the matching bracket |
 | `Ctrl+/`, `Ctrl+]`, `Ctrl+[` | comment, indent, outdent |
-| `F12` or `Ctrl+click` / `Shift+F12` / `Ctrl+Alt+Left` | definition / references / go back |
+| `F12` or `Ctrl+click` (what leads somewhere is underlined while you hold `Ctrl`; files and web addresses count too) / `Shift+F12` / `Ctrl+Alt+Left` | definition / references / go back |
 | `F2` / `Alt+Shift+F` / `Alt+K` | rename symbol / format / documentation |
 | `F8`, `Shift+F8` / `Alt+P` / `Alt+Shift+H` | next, previous problem / list problems / inlay hints |
 | `Alt+G` / `Alt+C` / `F7` | git panel / changes in this file / next change |
@@ -131,6 +142,109 @@ work in notebook cells too.
 
 Packages that you install, and files that other programs change, reach the Python
 servers by themselves within a few seconds.
+
+## Following a changed name
+
+Change a name in the code and Editz offers to change it in the rest of the file.
+All the places in sight show the old name struck through and the new one after
+it, with the next one brighter than the others. `Tab` changes that one and moves
+on. If it is out of sight, `Tab` goes there first. Each change is its own undo step.
+
+| Keys | What they do |
+|---|---|
+| `Tab` | Change the next place, or go there if it is out of sight |
+| `Shift+Tab` | Skip this place |
+| `Alt+L` | The same as `Tab`, also while the completion list is open |
+| `Escape` | Stop |
+
+This works without Zed or an account, and nothing leaves the machine. If a
+language server had time to answer before the edit, only the uses it found are
+offered. Otherwise it is every place in the file with the same name, outside of
+strings and comments. Swapping one existing variable for another offers nothing,
+unless it is done where the old name first appears. Any other edit ends it.
+`F2` still renames everywhere at once.
+
+Turn it off with **Languages & Tools → Edit predictions → Follow a changed name**.
+
+## Zeta edit predictions
+
+Click the Zeta icon at the right of the status bar, or press `Ctrl+P` and choose **Sign in to Zed
+for Zeta**. Sign-in opens your browser and enables the Zed provider in Editz.
+The menu shows your prediction usage or why your account cannot use the service.
+Hosted predictions start off disabled. Ordinary language-server suggestions work
+independently.
+
+| Keys | What they do |
+|---|---|
+| `Ctrl+Alt+Shift+I` | Open the Zeta menu |
+| `Ctrl+Alt+Shift+E` | Toggle automatic predictions in this buffer |
+| `Alt+\` | Ask for a prediction with the Zed provider enabled |
+| `Tab` | Accept a visible eager prediction when a completion list or snippet does not need Tab |
+| `Alt+L` or `Alt+Tab` | Accept the prediction, including while the completion list is open |
+| `Alt+K` / `Alt+J` | Accept the next word / line of an insertion at the cursor |
+| `Escape` | Dismiss the prediction |
+
+With the provider off, `Alt+\` goes to the matching bracket. `Ctrl+Shift+\` always
+does that. `Alt+K` shows documentation when there is no prediction. For a
+replacement or deletion, the partial keys take the whole edit. Small
+changes stand inside of the line, word by word. When one reply changes several
+places they are all shown, and each `Tab` takes the next without asking Zed
+again. If the next one is out of sight, accepting first jumps there so you can
+inspect it. Accept again to apply it. `Ctrl+Z` undoes each acceptance.
+
+**Languages & Tools → Edit predictions** controls the provider, automatic
+requests, delay, preview mode, status button and **Disable AI**. In subtle mode,
+hold `Alt` to preview in a terminal that reports modifier events, or use
+**Predict edit at cursor**. Turning off automatic predictions leaves manual
+requests available. The menu can override automatic requests for a language or
+the current buffer. Buffer overrides last until the file is closed.
+
+**What leaves the machine.** With the provider enabled and an eligible Zed
+account, Editz can send the project-relative path, code around the cursor,
+up to ten recent edit diffs, nearby diagnostics and definitions from project
+files to Zed. The definitions are those of names near the cursor, as a language
+server finds them, and come from files that are not open too, up to 24 KB in all
+for a request. With Git support on,
+files that Git ignores are only used while they are open. Turn off
+**Read files that are not open** in the settings to use open files only. In a notebook's cell view the active excerpt is
+the edited cell. Zeta also reports accepts and rejections with request IDs,
+model version and timing. Requests set `can_collect_data` and
+`in_open_source_repo` to false and omit the repository URL. The menu links to
+[Zed's privacy policy](https://zed.dev/docs/ai/privacy-and-security).
+**Clear Zeta edit history** discards the local history. Switching projects,
+turning predictions off or signing out also clears it.
+
+The built-in exclusions cover `.env*`, `.dev.vars`, `secrets.yml`, PEM, key,
+certificate and CRT files, project Zed settings, Zed and Zeb settings and
+keymaps, and Editz settings. Files outside the project are excluded. In
+`settings.json` you can extend the exclusions and set language overrides.
+
+```json
+{
+    "prediction_disabled_globs": ["private/**", "**/*.secret", "~/work/internal/**"],
+    "edit_predictions_disabled_in": ["comment", "string"],
+    "prediction_languages": {"Markdown": false, "Zig": true}
+}
+```
+
+Patterns support `*` and `?` within a path component and `**` across directories.
+Use project-relative, absolute or `~/` paths. Scope rules suppress requests
+when the cursor is in that scope. They do not redact nearby strings or comments
+from an otherwise eligible excerpt. Use file exclusions for sensitive content.
+
+Choose **Eager** or **Subtle** in the Zeta menu with a click or the left and
+right arrows. Changes appear immediately. Click outside or press Escape to close.
+
+The Zig client runs in a separate Editz process. It uses the system commands
+`curl`, `zstd`, `openssl` and `xdg-open`. Zeta needs no Python runtime. With `secret-tool`
+and an unlocked desktop keyring it remembers the account in an Editz-only
+entry. Otherwise sign-in lasts for the session. These tools are optional for
+the rest of the editor.
+
+Run `python3 -B tests/zeta_cloud.py` for offline protocol and loopback sign-in
+tests. `python3 -B tests/zeta_editor.py` builds a temporary copy with a simulated
+service, then drives the terminal editor and checks the files it saves.
+`python3 -B tests/rename_editor.py` does the same for following a changed name.
 
 ## Tables and notebooks
 
@@ -244,6 +358,7 @@ If the editor is told to quit (SIGTERM, closed terminal), unsaved work goes to
 | `text/` | text, cursors, undo, folding, searching, saving |
 | `syntax/` | colours, with a file for each language in `languages/` |
 | `lsp/` | language servers: errors, completions, documentation, jumps |
+| `zeta/` | Zed sign-in, prediction context, edit previews and acceptance |
 | `git/` | what git knows, and how it is shown |
 | `project/` | the files of a project, recent projects, running code |
 | `preview/` | Markdown, HTML, PDF, pictures and tables |

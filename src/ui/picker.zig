@@ -701,6 +701,8 @@ pub fn name(c: Cmd) []const u8 {
                 if (e.cmd == x) break e.title;
             } else "";
             const group = switch (x) {
+                .zeta_login, .zeta_logout, .zeta_account, .zeta_refresh, .zeta_privacy => "client",
+                .zeta_menu, .zeta_buffer, .zeta_show, .zeta_clear, .zeta_provider, .zeta_accept, .zeta_word, .zeta_line, .zeta_mode, .zeta_all, .zeta_language, .zeta_dismiss => "zeta",
                 .projects => "projects",
                 .settings, .themes, .settings_file, .quit => "editz",
                 .open, .new, .save, .save_as, .save_all, .sidebar, .side_flip, .bigger, .smaller, .normal_size => "workspace",

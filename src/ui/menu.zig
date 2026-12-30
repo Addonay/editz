@@ -14,10 +14,36 @@ const App = ui.App;
 const Rect = canvas.Rect;
 const key = term.key;
 
-pub const Act = union(enum) { item: usize, nothing };
+pub const Act = union(enum) { item: usize, subtle: bool, nothing };
 
 const Do = union(enum) { cmd: ui.Cmd, line, open, preview, new_file, new_folder, rename, trash, history, copy_path, copy_relative, close, close_others, close_right, reveal };
 const Item = struct { do: Do, title: []const u8 = "" };
+
+const for_predictions = [_]Item{
+    .{ .do = .{ .cmd = .zeta_account } },
+    .{ .do = .{ .cmd = .zeta_login } },
+    .{ .do = .{ .cmd = .zeta_refresh } },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .zeta_buffer } },
+    .{ .do = .{ .cmd = .zeta_language } },
+    .{ .do = .{ .cmd = .zeta_all } },
+    .{ .do = .{ .cmd = .zeta_mode } },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .zeta_show } },
+    .{ .do = .{ .cmd = .zeta_clear } },
+    .{ .do = .{ .cmd = .zeta_privacy } },
+    .{ .do = .{ .cmd = .zeta_provider } },
+};
+
+pub fn predictions(a: *App) void {
+    const m = &a.menu;
+    m.items = &for_predictions;
+    m.at = if (a.zeta.signed) 9 else 1;
+    m.x = @as(f32, @floatFromInt(a.zeta.button orelse @as(i32, @intCast(a.t.cols)))) * a.t.cw;
+    m.y = @as(f32, @floatFromInt(a.t.rows - 1)) * a.t.ch;
+    a.hover = null;
+    a.focus = .code;
+}
 
 const for_file = [_]Item{
     .{ .do = .open, .title = "Open" },
@@ -192,6 +218,11 @@ pub fn atRow(a: *App) !void {
 pub fn press(a: *App, code: u21) !void {
     const m = &a.menu;
     const n = m.items.len;
+    if (m.items.ptr == &for_predictions and (code == key.left or code == key.right)) {
+        m.at = 7;
+        a.set.prediction_mode = if (code == key.left) .eager else .subtle;
+        return;
+    }
     switch (code) {
         key.up, key.down => {
             var i = m.at orelse if (code == key.up) 0 else n - 1;
@@ -210,13 +241,20 @@ pub fn click(a: *App, x: Act) !void {
     switch (x) {
         .nothing => {},
         .item => |i| try run(a, i),
+        .subtle => |subtle| {
+            a.menu.at = 7;
+            a.set.prediction_mode = if (subtle) .subtle else .eager;
+        },
     }
 }
 
 fn run(a: *App, i: usize) !void {
     if (i >= a.menu.items.len) return;
-    const do = a.menu.items[i].do;
-    close(a);
+    const do = if (a.menu.items.ptr == &for_predictions and i == 1 and a.zeta.signed)
+        Do{ .cmd = .zeta_logout }
+    else
+        a.menu.items[i].do;
+    if (a.menu.items.ptr != &for_predictions) close(a);
     const path = a.menu.path;
     switch (do) {
         .line => {},
@@ -379,20 +417,29 @@ pub fn draw(a: *App) void {
     const m = &a.menu;
     if (!m.isOpen()) return;
     const f = a.th;
+    const predictions_open = m.items.ptr == &for_predictions;
+    var dynamic = for_predictions;
+    const items: []const Item = if (m.items.ptr == &for_predictions) blk: {
+        if (a.zeta.signed) dynamic[1].do = .{ .cmd = .zeta_logout };
+        for (&dynamic) |*item| if (item.do == .cmd) {
+            item.title = @import("../zeta/view.zig").label(a, item.do.cmd);
+        };
+        break :blk &dynamic;
+    } else m.items;
     var name: i32 = 0;
     var keys: i32 = 0;
-    for (m.items) |it| {
+    for (items) |it| {
         name = @max(name, term.width(it.title));
         if (it.do == .cmd) keys = @max(keys, term.width(a.keyName(it.do.cmd)));
     }
     if (a.g.ready(a)) {
         const u = window.unit(a);
         const size = window.textSize(a);
-        const rh = @round(27 * u);
+        const rh = @round(if (predictions_open) @min(34 * u, @as(f32, @floatFromInt(a.t.rows)) * a.t.ch / 14) else 27 * u);
         const gap = @round(9 * u);
         var w: f32 = 0;
         var h: f32 = 10 * u;
-        for (m.items) |it| {
+        for (items) |it| {
             h += if (it.do == .line) gap else rh;
             const kw = if (it.do == .cmd) a.g.width(.ui, size * 0.9, a.keyName(it.do.cmd)) + 24 * u else 0;
             w = @max(w, a.g.width(.ui, size, it.title) + kw);
@@ -400,17 +447,23 @@ pub fn draw(a: *App) void {
         w = @round(@max(w + 40 * u, 190 * u));
         const sw = @as(f32, @floatFromInt(a.t.cols)) * a.t.cw;
         const sh = @as(f32, @floatFromInt(a.t.rows)) * a.t.ch;
+        if (predictions_open) w = @min(sw - 8, @max(330 * u, 21 * size));
         const box: Rect = .{ .x = @round(@max(@min(m.x, sw - w - 4), 0)), .y = @round(if (m.y + h > sh - 4) @max(m.y - h, 0) else m.y), .w = w, .h = @round(h) };
         a.g.surface(a, box, 7 * u);
         a.g.hit(box, .{ .menu = .nothing });
         var y = box.y + 5 * u;
-        for (m.items, 0..) |it, i| {
+        for (items, 0..) |it, i| {
             if (it.do == .line) {
                 a.g.shape(.{ .x = box.x + 1, .y = @round(y + gap / 2), .w = box.w - 2, .h = 1 }, 0, f.border);
                 y += gap;
                 continue;
             }
             const r: Rect = .{ .x = box.x + 5 * u, .y = y, .w = box.w - 10 * u, .h = rh };
+            if (predictions_open) {
+                @import("../zeta/view.zig").menuRow(a, r, i, it.do.cmd, it.title, u, size);
+                y += rh;
+                continue;
+            }
             const on = enabled(a, it.do);
             if (a.hovered(.{ .menu = .{ .item = i } })) m.at = i;
             if (m.at == i and on) a.g.shape(r, 4 * u, f.pop.mix(f.fg, 0.12));
@@ -423,15 +476,25 @@ pub fn draw(a: *App) void {
         return;
     }
     const w = @min(name + keys + 7, @as(i32, @intCast(a.t.cols)));
-    const h: i32 = @intCast(m.items.len + 2);
+    const h: i32 = @intCast(items.len + 2);
     const cx: i32 = @intFromFloat(m.x / a.t.cw);
     const cy: i32 = @intFromFloat(m.y / a.t.ch);
-    const b: ui.Box = .{ .x = @max(@min(cx, @as(i32, @intCast(a.t.cols)) - w), 0), .y = @max(@min(cy, @as(i32, @intCast(a.t.rows)) - h), 0), .w = w, .h = h };
+    const b: ui.Box = .{ .x = @max(@min(cx, @as(i32, @intCast(a.t.cols)) - w), 0), .y = @max(@min(cy, @as(i32, @intCast(a.t.rows)) - h - @intFromBool(predictions_open)), 0), .w = w, .h = h };
     a.popup(b);
     a.hit(b, .{ .menu = .nothing });
-    for (m.items, 0..) |it, i| {
+    for (items, 0..) |it, i| {
         const r: ui.Box = .{ .x = b.x + 1, .y = b.y + 1 + @as(i32, @intCast(i)), .w = w - 2, .h = 1 };
         if (it.do == .line) continue;
+        if (predictions_open and it.do.cmd == .zeta_mode) {
+            for ([_][]const u8{ "Eager", "Subtle" }, 0..) |title, j| {
+                const selected = (a.set.prediction_mode == .subtle) == (j == 1);
+                const tab: ui.Box = .{ .x = r.x + @as(i32, @intCast(j)) * @divTrunc(r.w, 2), .y = r.y, .w = @divTrunc(r.w, 2), .h = 1 };
+                if (selected) a.shape(.pop, a.px(tab), @splat(0), f.pop.mix(f.accent, 0.25));
+                _ = a.put(tab.x + 1, tab.y, tab.w - 2, if (selected) f.accent else f.dim, if (selected) a.print("[ {s} ]", .{title}) else title);
+                a.hit(tab, .{ .menu = .{ .subtle = j == 1 } });
+            }
+            continue;
+        }
         const on = enabled(a, it.do);
         if (a.hovered(.{ .menu = .{ .item = i } })) m.at = i;
         if (m.at == i and on) a.shape(.pop, a.px(r), @splat(3 * a.u()), f.pop.mix(f.fg, 0.12));

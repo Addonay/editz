@@ -425,7 +425,7 @@ fn card(l: *const Look, q: Rect, i: usize, t: theme.Spec, on: bool) void {
     const a = l.a;
     const u = l.u;
     const chosen = std.mem.eql(u8, t.name, a.store.theme);
-    const th = theme.Theme.init(a.base(), t, true, a.store.colorsOf(t.name), false);
+    const th = theme.Theme.init(a.base(), t, true, a.store.colorsOf(t.name), false, a.set.side_card);
     const over = l.has(.{ .row = i });
     const r: Rect = cut(q, 0, 0, 0, 26 * u);
     if (on or chosen) l.g.shape(r, 7 * u, if (on) l.accent else l.pop.mix(l.accent, 0.5)) else l.g.shape(r, 7 * u, l.tone(if (over) 0.35 else 0.18));

@@ -1,5 +1,11 @@
 //! Every file with tests.
 test {
+    _ = @import("zeta/edits.zig");
+    _ = @import("zeta/context.zig");
+    _ = @import("zeta/related.zig");
+    _ = @import("zeta/filter.zig");
+    _ = @import("zeta/history.zig");
+    _ = @import("text/renames.zig");
     _ = @import("git/git.zig");
     _ = @import("lsp/completion.zig");
     _ = @import("lsp/fixes.zig");
@@ -9,6 +15,7 @@ test {
     _ = @import("main.zig");
     _ = @import("notebook/format.zig");
     _ = @import("notebook/kernel.zig");
+    _ = @import("notebook/view.zig");
     _ = @import("preview/html.zig");
     _ = @import("preview/markdown.zig");
     _ = @import("preview/page.zig");
@@ -24,6 +31,9 @@ test {
     _ = @import("screen/canvas.zig");
     _ = @import("screen/gfx.zig");
     _ = @import("screen/shape.zig");
+    _ = @import("ui/window.zig");
+    _ = @import("ui/splice.zig");
+    _ = @import("lsp/links.zig");
     _ = @import("screen/icons.zig");
     _ = @import("screen/term.zig");
     _ = @import("screen/theme.zig");

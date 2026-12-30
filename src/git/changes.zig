@@ -847,8 +847,8 @@ pub fn draw(a: *App, list: Box) void {
         const p = a.toEdge(line);
         const pill = p;
         const over = a.hovered(.{ .git = .{ .row = i } }) or a.hovered(.{ .git = .{ .check = i } });
-        if (over) a.shape(.tree, pill, @splat(0), f.hover);
-        if (a.focus == .git and i == st.row) a.ring(line);
+        if (over) a.shape(.tree, pill, a.corners(line), f.hover);
+        if (a.focus == .git and i == st.row) a.ring(line, if (over) f.hover else f.card);
         a.hit(line, .{ .git = .{ .row = i } });
         const box: i32 = if (a.t.graphics) 3 else 4;
         a.hit(.{ .x = line.x, .y = line.y, .w = box + 1, .h = 1 }, .{ .git = .{ .check = i } });

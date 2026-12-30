@@ -1013,7 +1013,7 @@ fn drawThemeRow(a: *App, at: Box, t: theme.Spec, on: bool) void {
     const f = a.th;
     const k = a.u();
     const chosen = std.mem.eql(u8, t.name, a.store.theme);
-    const shown = theme.Theme.init(a.base(), t, true, a.store.colorsOf(t.name), false);
+    const shown = theme.Theme.init(a.base(), t, true, a.store.colorsOf(t.name), false, a.set.side_card);
     // A small piece of the theme itself.
     const chip: Box = .{ .x = at.x + at.w - 16, .y = at.y, .w = 15, .h = 2 };
     const wide = at.w >= 38;

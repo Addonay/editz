@@ -28,7 +28,7 @@ const moving = @import("../project/moving.zig");
 const App = @import("ui.zig").App;
 const explain = @import("ui.zig").App.explain;
 
-pub const Cmd = enum { projects, settings, themes, settings_file, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, preview_side, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, undo_move, file_history, stash, stashes, amend, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, quit };
+pub const Cmd = enum { projects, settings, themes, settings_file, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, preview_side, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, undo_move, file_history, stash, stashes, amend, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, zeta_menu, zeta_login, zeta_logout, zeta_refresh, zeta_account, zeta_privacy, zeta_provider, zeta_buffer, zeta_language, zeta_all, zeta_mode, zeta_clear, zeta_show, zeta_accept, zeta_word, zeta_line, zeta_dismiss, quit };
 
 pub const Entry = struct { cmd: Cmd, title: []const u8, keys: []const Bind };
 
@@ -102,6 +102,23 @@ pub const commands = [_]Entry{
     .{ .cmd = .delete_line, .title = "Delete line", .keys = &.{ altShift('k'), ctrlShift('k') } },
     .{ .cmd = .line_below, .title = "New line below", .keys = &.{ctrl(key.enter)} },
     .{ .cmd = .line_above, .title = "New line above", .keys = &.{ctrlShift(key.enter)} },
+    .{ .cmd = .zeta_menu, .title = "Zeta edit predictions menu", .keys = &.{.{ .code = 'i', .mods = .{ .ctrl = true, .alt = true, .shift = true } }} },
+    .{ .cmd = .zeta_login, .title = "Sign in to Zed for Zeta", .keys = &.{} },
+    .{ .cmd = .zeta_logout, .title = "Sign out of Zed", .keys = &.{} },
+    .{ .cmd = .zeta_refresh, .title = "Refresh Zed account and usage", .keys = &.{} },
+    .{ .cmd = .zeta_account, .title = "Open Zed account", .keys = &.{} },
+    .{ .cmd = .zeta_privacy, .title = "Zed privacy policy", .keys = &.{} },
+    .{ .cmd = .zeta_provider, .title = "Turn Zeta on or off", .keys = &.{} },
+    .{ .cmd = .zeta_buffer, .title = "Toggle edit predictions for this buffer", .keys = &.{.{ .code = 'e', .mods = .{ .ctrl = true, .alt = true, .shift = true } }} },
+    .{ .cmd = .zeta_language, .title = "Toggle predictions for this language", .keys = &.{} },
+    .{ .cmd = .zeta_all, .title = "Toggle automatic predictions for all files", .keys = &.{} },
+    .{ .cmd = .zeta_mode, .title = "Switch Zeta preview mode", .keys = &.{} },
+    .{ .cmd = .zeta_clear, .title = "Clear Zeta edit history", .keys = &.{} },
+    .{ .cmd = .zeta_show, .title = "Predict edit at cursor", .keys = &.{alt('\\')} },
+    .{ .cmd = .zeta_accept, .title = "Accept Zeta prediction", .keys = &.{ alt('l'), alt(key.tab) } },
+    .{ .cmd = .zeta_word, .title = "Accept next word of prediction", .keys = &.{alt('k')} },
+    .{ .cmd = .zeta_line, .title = "Accept next line of prediction", .keys = &.{alt('j')} },
+    .{ .cmd = .zeta_dismiss, .title = "Dismiss Zeta prediction", .keys = &.{} },
     .{ .cmd = .bracket, .title = "Go to matching bracket", .keys = &.{ ctrlShift('\\'), alt('\\') } },
     .{ .cmd = .grow, .title = "Select more around the cursor", .keys = &.{altShift(key.right)} },
     .{ .cmd = .shrink, .title = "Select less again", .keys = &.{altShift(key.left)} },
@@ -219,9 +236,11 @@ pub fn command(a: *App, c: Cmd) anyerror!void {
         .save, .save_as, .save_all, .close, .quit, .undo, .redo, .as_text, .changes => notebook.syncAll(a),
         else => {},
     }
+    if ((c == .next_problem or c == .prev_problem) and a.zeta.ready) a.zeta.next_trigger = "diagnostic_navigation";
     if (try changes.command(a, c)) return;
     if (try notebook.command(a, c)) return;
     switch (c) {
+        .zeta_menu, .zeta_login, .zeta_logout, .zeta_refresh, .zeta_account, .zeta_privacy, .zeta_provider, .zeta_buffer, .zeta_language, .zeta_all, .zeta_mode, .zeta_clear, .zeta_show, .zeta_accept, .zeta_word, .zeta_line, .zeta_dismiss => return @import("../zeta/view.zig").command(a, c),
         .open => return a.openPicker(.files),
         .commands => return a.openPicker(.commands),
         .grep => return a.openPicker(.grep),
@@ -487,6 +506,13 @@ pub fn keyName(a: *App, c: Cmd) []const u8 {
 }
 
 pub fn lookup(a: *const App, code: u21, mods: term.Mods) ?Cmd {
-    for (commands) |c| for (a.keysOf(c.cmd)) |b| if (b.code == code and b.mods == mods) return c.cmd;
+    for (commands) |c| {
+        switch (c.cmd) {
+            .zeta_show => if (a.set.edit_prediction_provider == .none or a.set.disable_ai) continue,
+            .zeta_word, .zeta_line, .zeta_accept => continue, // handled in context
+            else => {},
+        }
+        for (a.keysOf(c.cmd)) |b| if (b.code == code and b.mods == mods) return c.cmd;
+    }
     return null;
 }

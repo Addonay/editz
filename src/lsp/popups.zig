@@ -45,6 +45,9 @@ pub fn draw(a: *App) void {
     }
     const fixes = st.fixes != null and st.fixes.?.list.items.len > 0;
     // Fonts are only looked up once there is something to draw.
+    if (a.zeta.alt and st.comp != null and !fixes and !st.menu) {
+        if (a.doc()) |d| if (@import("../zeta/zeta.zig").active(a, d) != null) return;
+    }
     const pixels = (st.comp != null or st.card != null or st.sig != null or fixes or st.menu) and a.g.ready(a);
     if (st.sig != null) if (pixels) drawSig(a) else plainSig(a);
     if (fixes) (if (pixels) drawFixes(a) else plainFixes(a)) //
@@ -236,9 +239,16 @@ fn drawList(a: *App) void {
         w = @max(w, a.g.width(.code, size, str(get(v, "label")) orelse "") + @min(a.g.width(.code, small, sideNote(a, v)), 220 * u) + 72 * u);
     }
     w = @round(@min(w, 540 * u));
-    const box = beside(a, at, w, rh * @as(f32, @floatFromInt(n)) + 10 * u, a.intel.sig != null and false);
+    const prediction = @import("../zeta/view.zig").completionRow(a, d);
+    const height = rh * @as(f32, @floatFromInt(n)) + 10 * u;
+    const box = beside(a, at, w, height + (if (prediction != null) rh else 0), false);
     a.g.surface(a, box, 7 * u);
     a.g.hit(box, .{ .intel = .nothing });
+    if (prediction) |label| {
+        const row: Rect = .{ .x = box.x + 5 * u, .y = box.y + height - 5 * u, .w = w - 10 * u, .h = rh };
+        _ = a.g.text(a, .code, small, row.inset(4 * u), .left, f.accent, label);
+        a.g.hit(row, .{ .cmd = .zeta_accept });
+    }
     var tmp: [200]u8 = undefined;
     const word = d.buf.read(c.from, tmp[0..@min(d.main().head -| c.from, tmp.len)]);
     for (c.items.items[c.top..][0..n], c.top..) |it, i| {

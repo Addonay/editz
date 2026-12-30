@@ -85,7 +85,7 @@ pub fn flushGrid(a: *App) !void {
             h.update(&.{@intFromBool(a.set.ligatures)});
             for (cells[0..n]) |c| {
                 h.update(std.mem.asBytes(&[_]u32{ c.cp, c.mark }));
-                h.update(&.{ c.style.fg.r, c.style.fg.g, c.style.fg.b, @intFromBool(c.style.bold), @intFromBool(c.style.italic), @intFromBool(c.style.strike) });
+                h.update(&.{ c.style.fg.r, c.style.fg.g, c.style.fg.b, @intFromBool(c.style.bold), @intFromBool(c.style.italic), @intFromBool(c.style.strike), @intFromBool(c.style.underline) });
                 if (c.style.curl) |q| h.update(&.{ 1, q.r, q.g, q.b }) else h.update(&.{0});
             }
             const e = try g.strips.getOrPut(a.gpa, h.final());
@@ -134,6 +134,7 @@ pub fn paintStrip(a: *App, cells: []const term.Cell) !void {
                 g.paint.shape(.{ .rect = .{ .x = x + p, .y = y, .w = 1, .h = thick }, .color = ink }, 0, 0);
             }
         }
+        if (c.style.underline) g.paint.shape(.{ .rect = .{ .x = x, .y = @min(line + thick * 2, m.ch - thick), .w = m.cw, .h = thick }, .color = c.style.fg }, 0, 0);
         if (c.cp == 0 or c.cp == ' ') continue;
         if (!plain(c)) {
             const f = if (c.style.italic and slanted.fonts.items.len > 0) slanted else face;

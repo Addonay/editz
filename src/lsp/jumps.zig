@@ -70,8 +70,8 @@ pub fn ask(a: *App, kind: lsp.Kind, pos: usize) !void {
     return askIn(a, a.doc() orelse return, kind, pos);
 }
 pub fn askIn(a: *App, d: *Doc, kind: lsp.Kind, pos: usize) !void {
-    const quiet = kind == .hover or kind == .signature or kind == .completion;
-    const s = serverFor(a, d, kind) orelse {
+    const quiet = kind == .prediction_context or kind == .prediction_type or kind == .link or kind == .hover or kind == .signature or kind == .completion;
+    const s = serverFor(a, d, if (kind == .link or kind == .prediction_context) .definition else kind) orelse {
         if (quiet) return;
         const any = serverAt(d, 0) orelse serverAt(d, 1) orelse return a.say(false, "No language server is running for this file", .{});
         return a.say(false, "{s} cannot do that", .{any.name()});
@@ -87,7 +87,8 @@ pub fn askIn(a: *App, d: *Doc, kind: lsp.Kind, pos: usize) !void {
             try s.request(kind, "textDocument/signatureHelp", about, .{ .textDocument = doc, .position = at });
             a.intel.sig_on = true;
         },
-        .definition => try s.request(kind, "textDocument/definition", about, .{ .textDocument = doc, .position = at }),
+        .definition, .link, .prediction_context => try s.request(kind, "textDocument/definition", about, .{ .textDocument = doc, .position = at }),
+        .prediction_type => try s.request(kind, "textDocument/typeDefinition", about, .{ .textDocument = doc, .position = at }),
         .references => try s.request(kind, "textDocument/references", about, .{ .textDocument = doc, .position = at, .context = .{ .includeDeclaration = true } }),
         .completion => try s.request(kind, "textDocument/completion", about, .{ .textDocument = doc, .position = at }),
         .format => try s.request(kind, "textDocument/formatting", about, .{ .textDocument = doc, .options = .{ .tabSize = d.indent, .insertSpaces = !d.tabs } }),

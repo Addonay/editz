@@ -11,6 +11,8 @@ const Color = canvas.Color;
 
 /// Keys without a character live above Unicode.
 pub const key = struct {
+    pub const left_alt: u21 = 57443;
+    pub const right_alt: u21 = 57449;
     pub const left_ctrl: u21 = 57442;
     pub const right_ctrl: u21 = 57448;
     pub const up: u21 = 0x110001;
@@ -53,7 +55,8 @@ pub const Event = union(enum) {
     text: []const u8,
     paste: []const u8,
     key: struct { code: u21, mods: Mods = .{} },
-    /// Only while `Term.watching`.
+    /// A key such as Ctrl alone. Only while keys are watched, as `released`.
+    held: u21,
     released: u21,
     /// Pixel (or cell, see `Term.pixel_mouse`) coordinates.
     mouse: Mouse,
@@ -93,9 +96,9 @@ pub const Cell = struct {
     }
 };
 
-const enter_seq = "\r\x1b[K\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[>1u\x1b[6 q\x1b[2J";
+const enter_seq = "\x1b[22;2t\r\x1b[K\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[>1u\x1b[6 q\x1b[2J";
 const plain_seq = "\x1b]111\x1b\\\x1b]112\x1b\\";
-const leave_seq = "\x1b]22;text\x1b\\\x1b[?2026l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[<u\x1b[?2004l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?7h\x1b[0 q\x1b[?25h\x1b[0m\x1b[?1049l";
+const leave_seq = "\x1b[23;2t\x1b]22;text\x1b\\\x1b[?2026l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[<u\x1b[?2004l\x1b[?1004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?7h\x1b[0 q\x1b[?25h\x1b[0m\x1b[?1049l";
 
 var saved: ?posix.termios = null;
 /// The window's colours were changed and need putting back.
@@ -129,6 +132,8 @@ fn onResize(_: posix.SIG) callconv(.c) void {}
 pub const Term = struct {
     /// Also end `poll` when this can be read.
     wake: i32 = -1,
+    /// What the window is called, as a hash.
+    titled: u64 = 0,
     io: Io,
     gpa: Allocator,
     out: Io.Writer.Allocating,
@@ -260,6 +265,25 @@ pub const Term = struct {
         try t.send();
     }
 
+    /// Name the window. Only what can be shown is sent.
+    pub fn setTitle(t: *Term, s: []const u8) !void {
+        const hash = std.hash.Wyhash.hash(1, s);
+        if (t.titled == hash) return;
+        t.titled = hash;
+        const w = &t.out.writer;
+        try w.writeAll("\x1b]2;");
+        // A long name can be cut in the middle of a character.
+        var i: usize = 0;
+        while (i < s.len) {
+            const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 0;
+            const good = n > 0 and i + n <= s.len and std.unicode.utf8ValidateSlice(s[i..][0..n]);
+            const control = good and (s[i] < 0x20 or s[i] == 0x7f or (s[i] == 0xc2 and s[i + 1] < 0xa0));
+            if (good and !control) try w.writeAll(s[i..][0..n]);
+            i += if (good) n else 1;
+        }
+        try w.writeAll("\x1b\\");
+    }
+
     /// Give the whole window a background and cursor colour; null restores
     /// the terminal's own. Terminals keep their transparency this way.
     pub fn setColors(t: *Term, bg: ?Color, cursor: ?Color) !void {
@@ -281,7 +305,7 @@ pub const Term = struct {
     pub fn watchKeys(t: *Term, on: bool) !void {
         if (watched.load(.monotonic) == on) return;
         watched.store(on, .monotonic);
-        try t.out.writer.writeAll(if (on) "\x1b[>11u" else "\x1b[<u");
+        try t.out.writer.writeAll(if (on) "\x1b[>27u" else "\x1b[<u");
     }
 
     /// Change the mouse pointer to one of the names CSS has.
@@ -731,6 +755,8 @@ fn csi(params: []const u8, final: u8) ?Event {
         break :blk std.mem.endsWith(u8, x, ":3");
     };
     const mods: Mods = @bitCast(@as(u3, @truncate(@as(u32, @intCast(@max(p[1] - 1, 0))))));
+    // The text that a key stands for, in any layout.
+    if (final == 'u' and !released and p[2] >= ' ' and p[2] != 0x7f and !mods.ctrl and !mods.alt) if (textOf(params)) |s| return .{ .text = s };
     const code: u21 = switch (final) {
         'A' => key.up,
         'B' => key.down,
@@ -748,7 +774,7 @@ fn csi(params: []const u8, final: u8) ?Event {
             // Text comes like this while keys are watched.
             32...126 => |c| if (mods.ctrl or mods.alt) @intCast(c) else return if (released) null else .{ .text = ascii[@intCast((if (mods.shift) std.ascii.toUpper(@intCast(c)) else c) - 32)..][0..1] },
             1...31, 127...57343 => @intCast(p[0]),
-            57441...57454 => return if (released) .{ .released = @intCast(p[0]) } else null,
+            57441...57454 => return if (released) .{ .released = @intCast(p[0]) } else .{ .held = @intCast(p[0]) },
             else => return null,
         },
         '~' => switch (p[0]) {
@@ -790,6 +816,20 @@ fn csi(params: []const u8, final: u8) ?Event {
     };
     return if (released) .{ .released = code } else .{ .key = .{ .code = code, .mods = mods } };
 }
+var typed_text: [64]u8 = undefined;
+fn textOf(params: []const u8) ?[]const u8 {
+    var fields = std.mem.splitScalar(u8, params, ';');
+    _ = fields.next();
+    _ = fields.next();
+    var it = std.mem.splitScalar(u8, fields.next() orelse return null, ':');
+    var n: usize = 0;
+    while (it.next()) |x| {
+        const cp = std.fmt.parseInt(u21, x, 10) catch return null;
+        if (cp < ' ' or n + 4 > typed_text.len) return null;
+        n += std.unicode.utf8Encode(cp, typed_text[n..]) catch return null;
+    }
+    return typed_text[0..n];
+}
 const ascii = blk: {
     var s: [95]u8 = undefined;
     for (&s, 32..) |*c, i| c.* = i;
@@ -830,7 +870,10 @@ test "decode input" {
     try eq(Event{ .key = .{ .code = 's', .mods = .{ .ctrl = true } } }, decode("\x13")[1].?);
     try eq(Event{ .key = .{ .code = 'b', .mods = .{ .alt = true } } }, decode("\x1bb")[1].?);
     try eq(Event{ .released = key.left_ctrl }, decode("\x1b[57442;5:3u")[1].?);
-    try eq(null, decode("\x1b[57442;5u")[1]);
+    try eq(Event{ .held = key.left_ctrl }, decode("\x1b[57442;5u")[1].?);
+    try std.testing.expectEqualStrings("é", decode("\x1b[101;;233u")[1].?.text);
+    try std.testing.expectEqualStrings("!", decode("\x1b[49;2;33u")[1].?.text);
+    try eq(null, decode("\x1b[49;2:3u")[1]);
     try std.testing.expectEqualStrings("A", decode("\x1b[97:65;2u")[1].?.text);
     try eq(Event{ .key = .{ .code = key.tab, .mods = .{ .ctrl = true } } }, decode("\x1b[9;5:2u")[1].?);
     try eq(0, decode("\x1b[<35;10")[0]);

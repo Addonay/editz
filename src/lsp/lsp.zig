@@ -88,7 +88,7 @@ const Queue = struct {
     }
 };
 
-pub const Kind = enum { symbols, all_symbols, marks, initialize, hover, hints, completion, resolve, late, signature, definition, references, format, rename, actions, action, other };
+pub const Kind = enum { symbols, all_symbols, marks, initialize, hover, hints, completion, resolve, late, signature, definition, link, prediction_context, prediction_type, references, format, rename, actions, action, other };
 /// Messages that a server may leave unread before it gets no more changes.
 pub const backlog_limit = 16 << 20;
 /// `{}`; an untyped empty literal would be written as `[]`.
@@ -271,6 +271,11 @@ pub const Server = struct {
         if (kind != .other and kind != .initialize) {
             var i: usize = 0;
             while (i < s.pending.items.len) if (s.pending.items[i].kind == kind) {
+                // Those are about many names at once, and stay useful.
+                if (kind == .prediction_context or kind == .prediction_type) {
+                    i += 1;
+                    continue;
+                }
                 const old = s.pending.swapRemove(i);
                 try s.notify("$/cancelRequest", .{ .id = old.id });
             } else {
@@ -552,6 +557,7 @@ pub const Client = struct {
                     .publishDiagnostics = .{ .versionSupport = true, .dataSupport = true, .codeDescriptionSupport = true },
                     .hover = .{ .contentFormat = md },
                     .definition = .{ .linkSupport = true },
+                    .typeDefinition = .{ .linkSupport = true },
                     .references = Empty{},
                     .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
                     .documentHighlight = Empty{},

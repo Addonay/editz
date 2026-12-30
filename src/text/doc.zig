@@ -166,6 +166,7 @@ pub const Doc = struct {
 
     /// Tells documents apart after one is closed.
     uid: usize = 0,
+    predict: ?bool = null,
     /// When it was last in front; larger is later.
     turn: u64 = 0,
     /// How it is shown; anything but `text` has its own drawing and keys.

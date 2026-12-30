@@ -46,6 +46,12 @@
 //! SOFTWARE.
 
 pub const Sym = enum {
+    // From Zed (assets/icons/zed_predict*.svg), not Lucide.
+    zeta,
+    zeta_off,
+    zeta_error,
+    zeta_down,
+    zeta_up,
     search,
     close,
     down,
@@ -142,6 +148,11 @@ pub const Sym = enum {
 
 pub fn shapes(s: Sym) []const u8 {
     return switch (s) {
+        .zeta => "<g transform='scale(1.5)' stroke-width='1.2'><path d='M7.5 8.9V11C5.43097 11 4.56903 11 2.5 11V10.4L7.5 5.6V5H2.5V7.1'/><path d='M12 5L14 8L12 11'/><path d='M10 6.5L11 8L10 9.5'/></g>",
+        .zeta_off => "<g transform='scale(1.5)' fill='currentColor' stroke='none' fill-rule='evenodd'><path opacity='0.6' d='M6.75 9.31247L8.25 10.5576V11.75H1.75V10.0803L4.49751 7.44273L5.65909 8.40693L3.73923 10.25H6.75V9.31247ZM8.25 5.85739V4.25H6.31358L8.25 5.85739ZM1.75 5.16209V7.1H3.25V6.4072L1.75 5.16209Z'/><path opacity='0.6' d='M10.9624 9.40853L11.9014 8L10.6241 6.08397L9.37598 6.91603L10.0986 8L9.80184 8.44518L10.9624 9.40853Z'/><path opacity='0.6' d='M12.8936 11.0116L14.9014 8L12.6241 4.58397L11.376 5.41603L13.0986 8L11.7331 10.0483L12.8936 11.0116Z'/><path d='M14.1225 13.809C14.0341 13.9146 13.877 13.9289 13.7711 13.8409L1.19311 3.40021C1.08659 3.31178 1.07221 3.15362 1.16104 3.04743L1.87752 2.19101C1.96588 2.0854 2.123 2.07112 2.22895 2.15906L14.8069 12.5998C14.9134 12.6882 14.9278 12.8464 14.839 12.9526L14.1225 13.809Z'/></g>",
+        .zeta_error => "<g transform='scale(1.5)' stroke-width='1.2'><path opacity='0.6' d='M7.5 8.9V11C5.43097 11 4.56903 11 2.5 11V10.4L7.5 5.6V5H2.5V7.1'/><path d='M14 8L10 12M14 12L10 8'/></g>",
+        .zeta_down => "<g transform='scale(1.5)' stroke-width='1.2'><path d='M7.5 8.9V11C5.43097 11 4.56903 11 2.5 11V10.4L7.5 5.6V5H2.5V7.1'/><path d='M15 9.33333L14.5 9.66667L12.5 11L10.5 9.66667L10 9.33333'/><path d='M12.5 11V4.5'/></g>",
+        .zeta_up => "<g transform='scale(1.5)' stroke-width='1.2'><path d='M7.5 8.9V11C5.43097 11 4.56903 11 2.5 11V10.4L7.5 5.6V5H2.5V7.1'/><path d='M10 6.66667L10.5 6.33333L12.5 5L14.5 6.33333L15 6.66667'/><path d='M12.5 11V5'/></g>",
         .search => "<path d='m21 21-4.34-4.34'/><circle cx='11' cy='11' r='8'/>",
         .close => "<path d='M18 6 6 18'/><path d='m6 6 12 12'/>",
         .down => "<path d='m6 9 6 6 6-6'/>",
