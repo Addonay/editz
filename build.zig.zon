@@ -1,0 +1,21 @@
+.{
+    .name = .editz_gui,
+    .fingerprint = 0x217356952983e45e,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "src", "build.zig", "build.zig.zon", "README.md", "tests" },
+    .dependencies = .{
+        .zer0 = .{
+            .url = "git+https://github.com/Addonay/zer0.git?ref=v0.9.0#4efcfff798c63c2e180bcda0c9df5fa282b4570a",
+            .hash = "zer0-0.9.0-zDMS5jS2YgCwCrgUJ6IkvI-41NwtNBKQouE0NbXiKHqj",
+        },
+        .zafi = .{
+            .url = "git+https://github.com/Addonay/zafi.git#fcc8d7e9db3a3c7962f472fe48aa0b64b5f116be",
+            .hash = "zafi-0.5.1-gvFdNkVSGAAdRGMif_-lDCinaFZ3tORaQscl5lsMA8-o",
+        },
+        .cozmic = .{
+            .url = "git+https://github.com/Addonay/cozmic.git#60f33b6259c4f76bcae2ea9335afb3835c8fc17d",
+            .hash = "cozmic-0.3.0-wv6CLbh_KQCkqYgSyzeZSvg9vsqXwjSRRRc85HkUYyaQ",
+        },
+    },
+}
