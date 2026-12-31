@@ -71,6 +71,52 @@ class Scrolling(Harness):
         self.click(100, round((row + 0.5) * high - slip) + 3, seconds=0.5)
         self.until(lambda: f"this is {int(name)}\n".encode() in re.sub(rb" +\n", b"\n", self.screen()), f"{name} was not opened")
 
+    def moves(self, what):
+        """How far it was moved in the pictures since the last event."""
+        return [int(x) for x in re.findall(what + rb"=(\d+)", self.output)]
+
+    def table(self):
+        rows = ["id,name," + ",".join(f"col{c}" for c in range(30))]
+        rows += [f"{r},row{r}," + ",".join(f"v{r}x{c}" for c in range(30)) for r in range(300)]
+        self.start("\n".join(rows) + "\n", name="a.csv")
+        self.assertIn(b"row0 ", self.screen())
+
+    def test_a_table_scrolls(self):
+        self.table()
+        self.click(500, 400, button=5, seconds=0.6)
+        self.assertGreater(len(set(self.moves(b"down"))), 1)
+        self.assertNotIn(b"row0 ", self.screen())
+        self.assertIn(b"name", self.screen())  # its head stays
+        self.x("click", "--repeat", 150, "--delay", 5, 5)
+        self.until(lambda: b"row299 " in self.screen(), "it did not get there")
+        self.x("click", "--repeat", 150, "--delay", 5, 4)
+        self.until(lambda: b"row0 " in self.screen(), "it did not get there")
+        self.until(lambda: self.moves(b"down")[-1] == 0, "it does not stop at the start")
+        # Sideways, too.
+        self.click(500, 400, button=7, seconds=0.6)
+        self.assertGreater(len(set(self.moves(b"across"))), 1)
+        self.x("click", "--repeat", 60, "--delay", 5, 7)
+        self.until(lambda: b"v0x29" in self.screen(), "it did not get there")
+        self.x("click", "--repeat", 60, "--delay", 5, 6)
+        self.until(lambda: b"row0 " in self.screen(), "it did not get there")
+        self.until(lambda: self.moves(b"across")[-1] == 0, "it does not stop at the start")
+
+    def test_text_moves_sideways_by_pixels(self):
+        line = "".join(f"<{i:03}>" for i in range(100))
+        self.start((line + "\n") * 60, blink=False, wrap="never", minimap=False)
+        # The window has just become a large one; wait until that shows.
+        self.read(1)
+        numbers = self.picture(0, 100, 40, 300)
+        self.click(500, 400, button=7, seconds=0.6)
+        self.assertGreater(len(set(self.moves(b"across"))), 1)
+        self.assertNotIn(b"<000>", self.screen())
+        self.assertEqual(self.picture(0, 100, 40, 300), numbers)
+        self.x("click", "--repeat", 90, "--delay", 5, 7)
+        self.until(lambda: b"<099>" in self.screen(), "it did not get there")
+        self.x("click", "--repeat", 90, "--delay", 5, 6)
+        self.until(lambda: b"<000>" in self.screen(), "it did not get there")
+        self.until(lambda: self.moves(b"across")[-1] == 0, "it does not stop at the start")
+
     def between(self):
         """Drag the scrollbar of the sidebar to about the middle of a row."""
         for x in range(200, 212, 2):

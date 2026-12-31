@@ -38,6 +38,7 @@ TRACE = '''        @memcpy(t.front, t.back);
                 for (v.grid.cells.items[y * n ..][0..n]) |c| if (c.cp != 0) try w.printUnicodeCodepoint(c.cp);
                 try w.writeByte('\\n');
             };
+            for (a.views.items) |v| if (v.grid.open) try w.print("across={d:.0} down={d:.0}\\n", .{ v.text.slide, v.text.drop });
             for ([_]@TypeOf(a.g.below.ops){ a.g.below.ops, a.g.above.ops }) |ops| for (ops.items) |op| if (op.what == .text) {
                 const x = op.what.text;
                 try w.print("{s}\\x01{d:.0},{d:.0}\\n", .{ x.s, x.x, x.y + t.top() });

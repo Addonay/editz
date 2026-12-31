@@ -74,7 +74,7 @@ pub fn pointer(a: *App) !void {
             .pick => |x| if (x.do == .nothing) "default" else "pointer",
             .git => |x| switch (x) {
                 .message => "text",
-                .commit, .branch, .sync, .check, .see_commit, .copy_commit, .unshallow => "pointer",
+                .commit, .branch, .sync, .check, .hunk, .see_commit, .copy_commit, .unshallow => "pointer",
                 else => "default",
             },
             .terminal => |x| switch (x.do) {
@@ -130,7 +130,9 @@ fn placeAt(a: *const App, d: *Doc, round: f32) struct { pos: usize, x: isize } {
     const row = d.skip + @as(usize, @intCast(std.math.clamp(y, 0, @max(a.p.code.h - 1, 0))));
     // Round to the nearest gap between characters.
     const nudge: f32 = if (a.t.pixel_mouse) round else 0;
-    var cell = (a.mouse.x - a.p.text.x) / a.p.text.cw + nudge;
+    const m = a.p.text;
+    const slide = if (a.mouse.x >= m.x + @as(f32, @floatFromInt(m.from)) * m.cw) m.slide else 0;
+    var cell = (a.mouse.x - m.x + slide) / m.cw + nudge;
     // Letters from right to left are not where their cells are.
     if (cell >= nudge) {
         const cells = a.p.grid.line(y + a.p.code.y);

@@ -33,19 +33,23 @@ pub fn openGrid(a: *App, body: Box, d: *const Doc) void {
     g.cols = @intFromFloat(@max(@floor(area.w / cw), 1));
     g.rows = @intFromFloat(@max(@floor(area.h / ch), 1));
     // Code can stop between two rows, and goes on to the end of the view.
-    const slides = d.view == .text;
+    const slides = d.view == .text or d.view == .table;
     if (!slides or d.reveal != .no or !bars.still(a, d)) a.p.slip = 0;
     a.p.slip = @min(a.p.slip, ch - 1);
     const slip = @round(a.p.slip);
     a.p.extra = if (slides) @as(i32, @intFromFloat(@ceil((area.h + slip) / ch))) - g.rows else 0;
     g.rows += a.p.extra;
+    const cols = g.cols;
+    // What is moved sideways goes on behind the edge.
+    g.cols += if (d.view == .table) @import("../preview/table.zig").widest + 4 else 1;
+    g.split = 0;
     g.size = size;
     g.cells.clearRetainingCapacity();
     g.cells.appendNTimes(a.gpa, .{}, @intCast(g.cols * g.rows)) catch return;
-    a.p.text = .{ .x = area.x, .y = area.y - slip, .cw = cw, .ch = ch };
+    a.p.text = .{ .x = area.x, .y = if (d.view == .table) area.y else area.y - slip, .cw = cw, .ch = ch, .drop = if (d.view == .table) slip else 0 };
     a.bounds = a.toEdge(body);
     a.p.seen = a.bounds;
-    a.p.code = .{ .x = 0, .y = 0, .w = g.cols, .h = g.rows };
+    a.p.code = .{ .x = 0, .y = 0, .w = cols, .h = g.rows };
     a.in_grid = true;
     g.open = true;
     a.outside = a.cursor;
@@ -61,11 +65,13 @@ pub fn closeGrid(a: *App) void {
     // The window's own cursor only fits its own cells.
     if (a.cursor) |c| {
         a.cursor = null;
+        const m = a.p.text;
+        const hidden = c[0] >= m.from and m.slide > 0 and m.at(c[0]) < m.x + @as(f32, @floatFromInt(m.from)) * m.cw - 1;
         const r = a.px(.{ .x = a.p.grid.across(c[0], c[1], a.set.cursor == .bar), .y = c[1], .w = 1, .h = 1 });
         const k = a.u();
         a.t.caret = r;
         const on = !a.set.blink or @mod(@divFloor(a.t.now() - a.last_input, 530), 2) == 0;
-        if (on) switch (a.set.cursor) {
+        if (on and !hidden) switch (a.set.cursor) {
             .bar => a.shape(.guides, .{ .x = r.x, .y = r.y + 1, .w = @max(k, 2), .h = r.h - 2 }, @splat(1), a.th.cursor),
             .underline => a.shape(.guides, .{ .x = r.x, .y = r.bottom() - @max(k, 2) - 1, .w = r.w, .h = @max(k, 2) }, @splat(1), a.th.cursor),
             .block => {
@@ -80,22 +86,28 @@ pub fn closeGrid(a: *App) void {
 
 pub fn flushGrid(a: *App) !void {
     const g = &a.p.grid;
+    const m = a.p.text;
+    const moved: [4]f32 = .{ @floatFromInt(g.split), m.slide, m.drop, m.edge };
     const rows: usize = if (g.open and (a.p.slot >= @import("panes.zig").shells or a.doc() != null)) @intCast(g.rows) else 0;
     // Lines that are shown already keep to the part of the window that there
     // was for them, so another one is a reason to place them anew.
-    if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y or !std.meta.eql(g.within, a.p.seen)) {
+    if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y or !std.meta.eql(g.within, a.p.seen) or !std.meta.eql(g.moved, moved)) {
         for (g.shown.items, 0..) |id, y| if (id != 0) try a.t.unplace(id, @intCast(y + 1));
+        g.moved = moved;
         g.shown.clearRetainingCapacity();
         g.at = .{ a.p.text.x, a.p.text.y };
         g.within = a.p.seen;
     }
-    while (g.shown.items.len > rows) {
+    while (g.shown.items.len > 2 * rows) {
         const id = g.shown.pop().?;
         if (id != 0) try a.t.unplace(id, @intCast(g.shown.items.len + 1));
     }
-    while (g.shown.items.len < rows) try g.shown.append(a.gpa, 0);
-    for (0..rows) |y| {
-        const cells = g.cells.items[y * @as(usize, @intCast(g.cols)) ..][0..@intCast(g.cols)];
+    while (g.shown.items.len < 2 * rows) try g.shown.append(a.gpa, 0);
+    const split: usize = @intCast(g.split);
+    for (0..2 * rows) |i| {
+        const y = i / 2;
+        const row = g.cells.items[y * @as(usize, @intCast(g.cols)) ..][0..@intCast(g.cols)];
+        const cells = if (i % 2 == 0) row[0..split] else row[split..];
         var n = cells.len;
         while (n > 0 and cells[n - 1].cp == ' ' and cells[n - 1].style.curl == null) n -= 1;
         var id: u32 = 0;
@@ -120,13 +132,29 @@ pub fn flushGrid(a: *App) !void {
             e.value_ptr.frame = g.frame;
             id = e.value_ptr.id;
         }
-        if (g.shown.items[y] == id) continue;
-        if (g.shown.items[y] != 0) try a.t.unplace(g.shown.items[y], @intCast(y + 1));
-        if (id != 0) try a.t.place(id, @intCast(y + 1), -20, a.p.text.x, a.p.text.y + @as(f32, @floatFromInt(y)) * a.p.text.ch, a.p.seen);
-        g.shown.items[y] = id;
+        if (g.shown.items[i] == id) continue;
+        if (g.shown.items[i] != 0) try a.t.unplace(g.shown.items[i], @intCast(i + 1));
+        if (id != 0) {
+            var x = m.x;
+            var clip = a.p.seen;
+            if (i % 2 == 1 and split > 0) {
+                const left = m.x + @as(f32, @floatFromInt(split)) * m.cw;
+                x = left - m.slide;
+                clip.w = @min(clip.right(), if (m.slide > 0) m.edge else clip.right()) - left;
+                clip.x = left;
+            }
+            var top = m.y + @as(f32, @floatFromInt(y)) * m.ch;
+            if (m.drop > 0 and y > 0) {
+                top -= m.drop;
+                clip.h = clip.bottom() - (m.y + m.ch);
+                clip.y = m.y + m.ch;
+            }
+            if (clip.w > 0 and clip.h > 0) try a.t.place(id, @intCast(i + 1), -20, x, top, clip);
+        }
+        g.shown.items[i] = id;
     }
     // Keep a few screens' worth, for scrolling back.
-    if (g.strips.count() > @max(4 * rows, 8)) {
+    if (g.strips.count() > @max(6 * rows, 8)) {
         var gone: std.ArrayList(u64) = .empty;
         var it = g.strips.iterator();
         while (it.next()) |e| if (e.value_ptr.frame + 20 < g.frame or rows == 0) try gone.append(a.frame.allocator(), e.key_ptr.*);

@@ -12,6 +12,7 @@ const Sel = doc_mod.Sel;
 const intel = @import("../lsp/intel.zig");
 const changes = @import("../git/changes.zig");
 const marks = @import("marks.zig");
+const bars = @import("bars.zig");
 const Rect = canvas.Rect;
 const Style = term.Style;
 
@@ -102,7 +103,9 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
     const rows: usize = @intCast(h);
     // Those that can be seen from top to bottom.
     const whole: usize = @intCast(@max(h - a.p.extra, 1));
-    const width: usize = @intCast(w);
+    const fit: usize = @intCast(w);
+    if (d.owner == null) a.p.wide = fit;
+    const seeking = d.reveal != .no;
 
     // Bring the cursor into view.
     if (d.reveal != .no) {
@@ -119,6 +122,7 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
                 if (line + margin >= d.top + whole) d.top = @min(line + margin + 1 - whole, count - 1);
             }
         } else folding.reveal(d, head, whole, margin, d.reveal == .center);
+        const width = fit;
         if (d.wrap == 0) {
             const col = folding.colOn(d, folding.find(d, head), head);
             if (col < d.left) d.left = col -| 8;
@@ -129,6 +133,19 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
     d.left = @min(d.left, beyond);
 
     const x0 = b.x + a.p.gutter;
+    // The text moves sideways by pixels, below the numbers' right edge.
+    if (seeking or d.wrap > 0 or d.owner != null or d.left >= beyond or !bars.level(a, d)) {
+        if (d.owner == null) a.p.slip_x = 0;
+    }
+    if (d.owner == null and a.in_grid and (d.left > 0 or a.p.slip_x > 0)) {
+        a.p.grid.split = x0;
+        a.p.text.from = x0;
+        a.p.text.edge = a.p.text.x + @as(f32, @floatFromInt(x0 + w)) * a.p.text.cw;
+        a.p.text.slide = @round(a.p.slip_x);
+    }
+    const slide = a.p.text.slide;
+    // Then a part of one more column shows.
+    const width = fit + @intFromBool(slide > 0);
     const current = d.buf.lineOf(d.main().head);
     const home = folding.headOf(d, current);
     var state: syntax.State = .{};
@@ -305,9 +322,12 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
     if (!a.passive) a.highlight(d, list.items, x0, b.y, width, home);
     if (d.owner == null) @import("follow.zig").draw(a, d, .{ .x = x0, .y = b.y, .w = w, .h = h });
     if (d.owner == null and a.zeta.current != null) @import("../zeta/view.zig").draw(a, d, .{ .x = x0, .y = b.y, .w = w, .h = h });
+    // What comes now stays where it is.
+    a.p.text.slide = 0;
+    defer a.p.text.slide = slide;
     a.drawBar(d, .{ .x = b.x + b.w - map_w - bar_w, .y = b.y, .w = map_w + bar_w, .h = b.h }, map_w, rows);
-    const past = d.maxLeft(width);
-    a.addBar(.{ .of = .code_x }, a.lane(.{ .x = x0, .y = b.y + b.h - 1, .w = w, .h = 1 }), true, d.left, past, @as(f32, @floatFromInt(width)) / @as(f32, @floatFromInt(width + past)));
+    const past = d.maxLeft(fit);
+    a.addBarAt(.{ .of = .code_x }, a.lane(.{ .x = x0, .y = b.y + b.h - 1, .w = w, .h = 1 }), true, @as(f32, @floatFromInt(d.left)) + slide / a.p.text.cw, past, @as(f32, @floatFromInt(fit)) / @as(f32, @floatFromInt(fit + past)));
 }
 
 pub fn drawHint(a: *App, h: doc_mod.Hint, x0: i32, y: i32, at: isize, width: usize) void {
@@ -424,7 +444,7 @@ pub fn highlight(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width:
             y = .{ from, l.y };
         };
         if (y) |v| {
-            const r = a.px(.{ .x = a.p.code.x, .y = y0 + v[0], .w = a.p.gutter + @as(i32, @intCast(width)), .h = v[1] - v[0] + 1 });
+            const r = a.px(.{ .x = a.p.code.x, .y = y0 + v[0], .w = a.p.gutter + @as(i32, @intCast(a.p.wide)), .h = v[1] - v[0] + 1 });
             a.shape(.under, .{ .x = r.x + k, .y = r.y, .w = r.w - k, .h = r.h }, @splat(3 * k), a.th.line);
         }
     }

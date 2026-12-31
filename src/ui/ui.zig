@@ -93,9 +93,12 @@ pub const Grid = struct {
     cells: std.ArrayList(term.Cell) = .empty,
     /// Pictures by what is in them.
     strips: std.AutoHashMapUnmanaged(u64, Strip) = .empty,
-    /// The picture that each row shows, 0 for none.
+    /// The two pictures that each row shows, 0 for none.
     shown: std.ArrayList(u32) = .empty,
     at: [2]f32 = .{ -1, -1 },
+    /// Columns that are pictures of their own, as the others move sideways.
+    split: i32 = 0,
+    moved: [4]f32 = @splat(0),
     /// The part of the window that `shown` was placed in.
     within: Rect = canvas.everywhere,
     frame: u32 = 0,
@@ -122,7 +125,24 @@ pub const Grid = struct {
     }
 };
 /// Where code is on screen, and the size of its cells.
-pub const Metrics = struct { x: f32 = 0, y: f32 = 0, cw: f32 = 1, ch: f32 = 1 };
+pub const Metrics = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    cw: f32 = 1,
+    ch: f32 = 1,
+    /// Pixels by which the columns from `from` on are further left, up to
+    /// `edge`. The ones before that are numbers, which stay.
+    slide: f32 = 0,
+    from: i32 = 0,
+    edge: f32 = 0,
+    /// The same for the rows below the first, which is the head of a table.
+    drop: f32 = 0,
+
+    /// Where a column of the text begins.
+    pub fn at(m: Metrics, col: i32) f32 {
+        return m.x + @as(f32, @floatFromInt(col)) * m.cw - m.slide;
+    }
+};
 
 /// Pictures of a view have its number added, which is at most 20.
 pub const map_image = 20;
@@ -935,6 +955,7 @@ pub const App = struct {
     pub const dragging = @import("mouse.zig").dragging;
 
     pub const addBar = @import("bars.zig").addBar;
+    pub const addBarAt = @import("bars.zig").addBarAt;
     pub const noteBar = @import("bars.zig").noteBar;
     pub const below = @import("bars.zig").below;
     pub const column = @import("bars.zig").column;

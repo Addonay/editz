@@ -1106,7 +1106,7 @@ pub fn drawOld(a: *App, d: *Doc, p: @import("../text/rows.zig").Piece, b: Box, x
         for (0..n) |i| {
             if (y >= b.y and y < b.y + b.h) {
                 const left = if (d.wrap > 0) i * d.wrap else d.left;
-                _ = drawSource(a, .{ .x = x0, .y = y, .w = if (d.wrap > 0) @min(w, @as(i32, @intCast(d.wrap))) else w, .h = 1 }, d.lang, state, s, d.indent, left, 0, 0);
+                _ = drawSource(a, .{ .x = x0, .y = y, .w = if (d.wrap > 0) @min(w, @as(i32, @intCast(d.wrap))) else w + @intFromBool(a.p.text.slide > 0), .h = 1 }, d.lang, state, s, d.indent, left, 0, 0);
                 if (n == 1) if (counterpart(d, h, l, a.frame.allocator())) |new| for (words(a.frame.allocator(), s, new)[0]) |x| {
                     const lo = @max(@as(i32, @intCast(columns(d, s[0..x[0]]))) - @as(i32, @intCast(left)), 0);
                     const hi = @min(@as(i32, @intCast(columns(d, s[0..x[1]]))) - @as(i32, @intCast(left)), w);
@@ -1144,7 +1144,7 @@ pub fn drawNew(a: *App, d: *Doc, lines: []const App.Line, x: i32, x0: i32, y0: i
     const al = a.frame.allocator();
     for (lines) |l| {
         const h = openAt(a, d, l.p.line) orelse continue;
-        const r = a.px(.{ .x = x, .y = y0 + l.y, .w = x0 - x + @as(i32, @intCast(width)), .h = 1 });
+        const r = a.px(.{ .x = x, .y = y0 + l.y, .w = x0 - x + @as(i32, @intCast(a.p.wide)), .h = 1 });
         a.shape(.under, r, @splat(0), tint(a, a.th.tree.created, row_tint));
         if (h.a1 - h.a0 != h.b1 - h.b0 or l.from != l.start) continue;
         const old = std.mem.sliceTo(base[lineAt(base, h.a0 + l.p.line - h.b0)..], '\n');

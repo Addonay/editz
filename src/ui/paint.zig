@@ -25,12 +25,24 @@ pub fn shape(a: *App, l: LayerName, r: Rect, radii: [4]f32, color: Color) void {
 
 pub fn px(a: *const App, b: Box) Rect {
     const m: Metrics = if (a.in_grid) a.p.text else .{ .y = if (a.t.list.open) -a.t.list.slip else 0, .cw = a.t.cw, .ch = a.t.ch };
-    return .{
+    var r: Rect = .{
         .x = m.x + @as(f32, @floatFromInt(b.x)) * m.cw,
         .y = m.y + @as(f32, @floatFromInt(b.y)) * m.ch,
         .w = @as(f32, @floatFromInt(b.w)) * m.cw,
         .h = @as(f32, @floatFromInt(b.h)) * m.ch,
     };
+    if (m.slide > 0 and b.x >= m.from) {
+        const left = m.x + @as(f32, @floatFromInt(m.from)) * m.cw;
+        const right = @min(r.right() - m.slide, m.edge);
+        r.x = @min(@max(r.x - m.slide, left), m.edge);
+        r.w = @max(right - r.x, 0);
+    }
+    if (m.drop > 0 and b.y > 0) {
+        const bottom = r.bottom() - m.drop;
+        r.y = @max(r.y - m.drop, m.y + m.ch);
+        r.h = @max(bottom - r.y, 0);
+    }
+    return r;
 }
 pub fn cell(a: *App, x: i32, y: i32) ?*term.Cell {
     return if (a.in_grid) a.p.grid.cell(x, y) else a.t.cell(x, y);

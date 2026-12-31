@@ -4,7 +4,7 @@
 <p align="center">A code editor in a window of its own, with the looks of the terminal's Editz.</p>
 
 <p align="center">
-  <img alt="version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-blue">
+  <img alt="version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-blue">
   <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
 </p>

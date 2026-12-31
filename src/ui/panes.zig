@@ -38,6 +38,11 @@ pub const Pane = struct {
     slip: f32 = 0,
     /// What is in the first row; `slip` means nothing for another one.
     slipped: struct { doc: usize = 0, top: usize = 0, skip: usize = 0 } = .{},
+    /// The same sideways, for the first column, and which one that is.
+    slip_x: f32 = 0,
+    slipped_x: struct { doc: usize = 0, left: usize = 0 } = .{},
+    /// How many columns of text there is room for.
+    wide: usize = 0,
     /// Rows that are drawn though they are not all in view.
     extra: i32 = 0,
     /// Where the view shows code.

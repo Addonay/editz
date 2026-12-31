@@ -7,6 +7,7 @@ const ui = @import("../ui/ui.zig");
 const doc_mod = @import("../text/doc.zig");
 const term = @import("../screen/term.zig");
 const canvas = @import("../screen/canvas.zig");
+const bars = @import("../ui/bars.zig");
 const App = ui.App;
 const Doc = doc_mod.Doc;
 const Box = ui.Box;
@@ -16,7 +17,7 @@ pub const Act = union(enum) { cell: [2]usize, head: usize };
 
 /// Longer lines are cut; nobody reads those in a table.
 const line_limit = 32 * 1024;
-const widest = 48;
+pub const widest = 48;
 
 pub const State = struct {
     comma: u8 = 0,
@@ -180,6 +181,51 @@ fn rowCount(d: *const Doc) usize {
     return if (n > 1 and d.buf.lineStart(n - 1) == d.buf.len()) n - 1 else n;
 }
 
+/// One row up or down; `keep` of them always show something.
+pub fn scroll(d: *Doc, up: bool, keep: usize) void {
+    const most = rowCount(d) -| @intFromBool(d.table.header) -| keep;
+    if (up) d.top -|= 1 else if (d.top < most) d.top += 1;
+}
+
+/// Cells before a column.
+fn cellsBefore(s: *const State, col: usize) usize {
+    var n: usize = 0;
+    for (s.widths.items[0..@min(col, s.widths.items.len)]) |w| n += @as(usize, w) + 3;
+    return n;
+}
+/// The first column from which on all the others fit.
+fn lastLeft(s: *const State, place: usize) usize {
+    var past = s.widths.items.len -| 1;
+    var room: usize = if (past < s.widths.items.len) @as(usize, s.widths.items[past]) + 3 else 0;
+    while (past > 0) : (past -= 1) {
+        room += @as(usize, s.widths.items[past - 1]) + 3;
+        if (room > place) break;
+    }
+    return past;
+}
+/// How many pixels are left of the view, and putting that many there. False at
+/// the ends.
+pub fn crossed(a: *const App, d: *const Doc) f64 {
+    return @as(f64, @floatFromInt(cellsBefore(&d.table, d.table.left))) * a.p.text.cw + if (bars.level(a, d)) a.p.slip_x else 0;
+}
+pub fn crossTo(a: *App, d: *Doc, px: f64) bool {
+    const s = &d.table;
+    const cw: f64 = a.p.text.cw;
+    const most = lastLeft(s, a.p.wide);
+    const to = std.math.clamp(px, 0, @as(f64, @floatFromInt(cellsBefore(s, most))) * cw);
+    s.left = 0;
+    var from: f64 = 0;
+    while (s.left < most) {
+        const next = from + @as(f64, @floatFromInt(@as(usize, s.widths.items[s.left]) + 3)) * cw;
+        if (next > to) break;
+        from = next;
+        s.left += 1;
+    }
+    a.p.slip_x = @floatCast(to - from);
+    a.p.slipped_x = .{ .doc = d.uid, .left = s.left };
+    return to == px;
+}
+
 pub fn draw(a: *App, d: *Doc, b: Box) void {
     prepare(a, d) catch return;
     const s = &d.table;
@@ -191,24 +237,21 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
     const digits: i32 = @intCast(@max(std.fmt.count("{d}", .{total}), 2));
     a.p.gutter = digits + 3;
     const head: i32 = 1;
-    // The first column from which on all the others fit.
-    const place = b.w - a.p.gutter - 2;
-    var past = s.widths.items.len -| 1;
-    var all: i32 = 0;
-    for (s.widths.items) |w| all += @as(i32, w) + 3;
-    var rest: i32 = if (s.widths.items.len > 0) @as(i32, s.widths.items[past]) + 3 else 0;
-    while (past > 0 and rest + @as(i32, s.widths.items[past - 1]) + 3 <= place) {
-        past -= 1;
-        rest += @as(i32, s.widths.items[past]) + 3;
-    }
+    const place = @max(b.w - a.p.gutter - 2, 1);
+    a.p.wide = @intCast(place);
+    const past = lastLeft(s, a.p.wide);
+    const all: i32 = @intCast(cellsBefore(s, s.widths.items.len));
+    const seeking = d.reveal != .no;
     // Without images the bar at the bottom needs a row of its own.
     const h: usize = @intCast(@max(b.h - head - @intFromBool(past > 0 and a.set.scrollbar and !a.t.graphics), 1));
+    // Those that are in view from top to bottom.
+    const whole = @max(h -| @as(usize, @intCast(a.p.extra)), 1);
     const now = spot(d);
     const first_row: usize = @intFromBool(s.header);
     if (d.reveal != .no) {
         if (now.row < d.top + first_row) d.top = now.row -| first_row;
-        if (now.row >= d.top + first_row + h) d.top = now.row + 1 - h - first_row;
-        if (d.reveal == .center and (now.row < d.top or now.row >= d.top + h)) d.top = now.row -| h / 2;
+        if (now.row >= d.top + first_row + whole) d.top = now.row + 1 - whole - first_row;
+        if (d.reveal == .center and (now.row < d.top or now.row >= d.top + whole)) d.top = now.row -| whole / 2;
         if (now.col < s.left) s.left = now.col;
         d.reveal = .no;
         // Bring the column in from the right.
@@ -228,17 +271,30 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
     for (0..@min(h, total -| d.top)) |i| measure(a, d, d.lineHead(d.top + first_row + i, &tmp), false) catch return;
     s.left = @min(s.left, if (all > 0) past else s.widths.items.len -| 1);
 
+    if (seeking or s.left >= past or !bars.level(a, d)) a.p.slip_x = 0;
+    const end = b.x + b.w - 1;
+    if (a.in_grid and (s.left > 0 or a.p.slip_x > 0)) {
+        // The line beside the numbers stays with them.
+        a.p.grid.split = b.x + a.p.gutter - 1;
+        a.p.text.from = a.p.grid.split;
+        a.p.text.edge = a.p.text.x + @as(f32, @floatFromInt(end)) * a.p.text.cw;
+        a.p.text.slide = @round(a.p.slip_x);
+    }
+    const slide = a.p.text.slide;
+    const far = end + @as(i32, @intFromFloat(@ceil(slide / a.p.text.cw)));
+
     // Columns that fit.
     const Col = struct { i: usize, x: i32, w: i32 };
     var cols: std.ArrayList(Col) = .empty;
     var x = b.x + a.p.gutter;
     for (s.widths.items[s.left..], s.left..) |w, i| {
-        if (x + 4 > b.x + b.w - 1) break;
-        cols.append(al, .{ .i = i, .x = x, .w = @min(@as(i32, w), b.x + b.w - 3 - x) }) catch return;
+        if (x + 4 > far) break;
+        cols.append(al, .{ .i = i, .x = x, .w = @min(@as(i32, w), far - 2 - x) }) catch return;
         x += @as(i32, w) + 3;
     }
-    const right = @min(x, b.x + b.w - 1);
-    const strip = a.px(.{ .x = b.x, .y = b.y, .w = right - b.x, .h = 1 });
+    const right = a.px(.{ .x = @min(x, far), .y = b.y, .w = 0, .h = 1 }).x;
+    var strip = a.px(.{ .x = b.x, .y = b.y, .w = 1, .h = 1 });
+    strip.w = right - strip.x;
     a.shape(.under, .{ .x = strip.x + k, .y = strip.y, .w = strip.w - k, .h = strip.h }, @splat(3 * k), f.bg.mix(f.fg, 0.07));
     const top_line: []const u8 = if (s.header) al.dupe(u8, d.lineHead(0, &tmp)) catch "" else "";
     var split: [1024]Field = undefined;
@@ -284,15 +340,23 @@ pub fn draw(a: *App, d: *Doc, b: Box) void {
         const line = f.bg.mix(f.fg, 0.09);
         for (cols.items) |c| {
             const r = a.px(.{ .x = c.x - 2, .y = b.y + head, .w = 1, .h = @intCast(last) });
+            if (r.w < a.p.text.cw / 2) continue;
             a.shape(.guides, .{ .x = @round(r.x + a.p.text.cw / 2), .y = r.y, .w = 1, .h = r.h }, @splat(0), line);
         }
         for (1..last + 1) |n| {
-            const r = a.px(.{ .x = b.x, .y = b.y + head + @as(i32, @intCast(n)), .w = right - b.x, .h = 1 });
+            var r = a.px(.{ .x = b.x, .y = b.y + head + @as(i32, @intCast(n)), .w = 1, .h = 1 });
+            r.w = right - r.x;
             a.shape(.guides, .{ .x = r.x + k, .y = r.y - 1, .w = r.w - k, .h = 1 }, @splat(0), line.mix(f.bg, 0.4));
         }
     }
-    if (total > h) a.addBar(.{ .of = .table }, a.column(b), false, d.top, total -| (h + first_row), @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(total)));
-    a.addBar(.{ .of = .table_x }, a.lane(.{ .x = b.x + a.p.gutter, .y = b.y + b.h - 1, .w = b.w - a.p.gutter - 1, .h = 1 }), true, s.left, past, @as(f32, @floatFromInt(place)) / @as(f32, @floatFromInt(@max(all, place + 1))));
+    // The bars stay where they are.
+    const drop = a.p.text.drop;
+    a.p.text.slide = 0;
+    a.p.text.drop = 0;
+    defer a.p.text.slide = slide;
+    defer a.p.text.drop = drop;
+    if (total > whole) a.addBarAt(.{ .of = .table }, a.column(b), false, @as(f32, @floatFromInt(d.top)) + drop / a.p.text.ch, total -| (whole + first_row), @as(f32, @floatFromInt(whole)) / @as(f32, @floatFromInt(total)));
+    a.addBarAt(.{ .of = .table_x }, a.lane(.{ .x = b.x + a.p.gutter, .y = b.y + b.h - 1, .w = b.w - a.p.gutter - 1, .h = 1 }), true, @as(f32, @floatFromInt(cellsBefore(s, s.left))) + slide / a.p.text.cw, cellsBefore(s, past), @as(f32, @floatFromInt(place)) / @as(f32, @floatFromInt(@max(all, place + 1))));
 }
 
 fn outline(a: *App, b: Box) void {

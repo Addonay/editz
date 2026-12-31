@@ -13,6 +13,7 @@ const pages = @import("../preview/page.zig");
 const pdf = @import("../preview/pdf.zig");
 const intel = @import("../lsp/intel.zig");
 const changes = @import("../git/changes.zig");
+const table = @import("../preview/table.zig");
 const notebook = @import("../notebook/notebook.zig");
 const Rect = canvas.Rect;
 
@@ -24,14 +25,18 @@ const Box = @import("ui.zig").Box;
 
 /// Draw a scrollbar in `track` and let it be dragged. It stands for
 /// `value` of `max`, and `share` of everything can be seen.
-pub fn addBar(a: *App, id0: BarId, track: Rect, across: bool, value: usize, max: usize, share: f32) void {
+pub fn addBar(a: *App, id: BarId, track: Rect, across: bool, value: usize, max: usize, share: f32) void {
+    a.addBarAt(id, track, across, @floatFromInt(value), max, share);
+}
+/// The same for what can stop between two of them.
+pub fn addBarAt(a: *App, id0: BarId, track: Rect, across: bool, value: f32, max: usize, share: f32) void {
     const always = id0.of == .tree or id0.of == .git;
     var id = id0;
     if (a.drawing) |v| id.pane = v.slot;
     if (max == 0 or (!a.set.scrollbar and !always)) return;
     const k = a.u();
     const top: f32 = @floatFromInt(max);
-    const at = @min(@as(f32, @floatFromInt(value)) / top, 1);
+    const at = @min(value / top, 1);
     const long = if (across) track.w else track.h;
     const size = std.math.clamp(long * share, @min(a.p.text.ch, long), long);
     const thick = if (a.t.graphics) @max(2.5 * k, 3) else if (across) track.h else track.w;
@@ -91,7 +96,8 @@ pub fn pullBar(a: *App) void {
     } else a.p);
     defer _ = a.look(was);
     const f = if (b.across) (a.mouse.x - a.grip - b.track.x) / @max(b.track.w - b.thumb.w, 1) else (a.mouse.y - a.grip - b.track.y) / @max(b.track.h - b.thumb.h, 1);
-    const v = @round(@as(f64, b.max) * std.math.clamp(@as(f64, f), 0, 1));
+    const whole = @as(f64, b.max) * std.math.clamp(@as(f64, f), 0, 1);
+    const v = @round(whole);
     const n: usize = @intFromFloat(v);
     switch (b.id.of) {
         .tree, .git => _ = a.scrollList(@floatCast(v)),
@@ -119,10 +125,14 @@ pub fn pullBar(a: *App) void {
                     d.top = to.head;
                     d.skip = to.y;
                 },
-                .table => d.top = n,
+                .table => {
+                    d.top = @intFromFloat(@floor(whole));
+                    a.p.slip = @floatCast((whole - @floor(whole)) * a.p.text.ch);
+                    settle(a, d);
+                },
                 .page_x => view.slideTo(a, b.id.i, @floatCast(v)),
-                .code_x => d.left = n,
-                .table_x => d.table.left = n,
+                .code_x => _ = crossTo(a, d, whole * a.p.text.cw),
+                .table_x => _ = table.crossTo(a, d, whole * a.p.text.cw),
                 .changes, .page => d.view_top = n,
                 .changes_x => d.view_left = n,
                 .note, .cell_x, .out_x => if (d.note) |q| {
@@ -162,7 +172,7 @@ pub const Glide = struct {
     /// Parts of a pixel, for what counts in whole ones.
     rest: f32 = 0,
 
-    const Of = enum { view, settings, settings_nav, choices, pick, keymap, hunt, side };
+    const Of = enum { view, view_x, settings, settings_nav, choices, pick, keymap, hunt, side };
 };
 
 /// Scroll by so many pixels, not at once but fast at first and then slower.
@@ -201,7 +211,7 @@ fn move(a: *App, of: Glide.Of, px: f32) bool {
         .pick => a.pick.y = @max(a.pick.y + px, 0),
         .view => {
             const d = a.file() orelse return false;
-            if (d.view == .text) return slide(a, d, px);
+            if (d.view == .text or d.view == .table) return slide(a, d, px);
             if (d.view != .preview) return false;
             const to = @as(f32, @floatFromInt(d.view_top)) + a.glide.rest + px;
             if (to <= 0) {
@@ -212,8 +222,28 @@ fn move(a: *App, of: Glide.Of, px: f32) bool {
             d.view_top = @intFromFloat(@floor(to));
             a.glide.rest = to - @floor(to);
         },
+        .view_x => {
+            const d = a.file() orelse return false;
+            if (d.view == .table) return table.crossTo(a, d, table.crossed(a, d) + px);
+            if (d.view != .text) return false;
+            const now = @as(f64, @floatFromInt(d.left)) * a.p.text.cw + if (level(a, d)) a.p.slip_x else 0;
+            return crossTo(a, d, now + px);
+        },
     }
     return true;
+}
+/// Put this many pixels of the text left of the view. False at its ends.
+fn crossTo(a: *App, d: *Doc, px: f64) bool {
+    const cw: f64 = a.p.text.cw;
+    const to = std.math.clamp(px, 0, @as(f64, @floatFromInt(d.maxLeft(a.p.wide))) * cw);
+    d.left = @intFromFloat(@floor(to / cw));
+    a.p.slip_x = @floatCast(to - @as(f64, @floatFromInt(d.left)) * cw);
+    a.p.slipped_x = .{ .doc = d.uid, .left = d.left };
+    return to == px;
+}
+/// Whether `slip_x` is about the column that is first now.
+pub fn level(a: *const App, d: *const Doc) bool {
+    return std.meta.eql(a.p.slipped_x, .{ .doc = d.uid, .left = if (d.view == .table) d.table.left else d.left });
 }
 fn slide(a: *App, d: *Doc, px: f32) bool {
     if (!still(a, d)) a.p.slip = 0;
@@ -245,7 +275,7 @@ fn slide(a: *App, d: *Doc, px: f32) bool {
 /// One row up or down, if there is one.
 fn row(d: *Doc, up: bool, keep: usize) bool {
     const from = .{ d.top, d.skip };
-    folding.scroll(d, 1, up, keep);
+    if (d.view == .table) table.scroll(d, up, keep) else folding.scroll(d, 1, up, keep);
     return d.top != from[0] or d.skip != from[1];
 }
 /// Remember which row `slip` is about.
@@ -282,27 +312,27 @@ fn smooth(a: *App, m: term.Mouse, act: ?Act) ?Glide.Of {
     if (act) |x| if (x == .keys or x == .bar and x.bar.of == .keymap) return .keymap;
     if (act) |x| if (x == .hunt or x == .bar and x.bar.of == .hunt) return .hunt;
     if (act) |x| switch (x) {
-        .code, .crease, .unfold, .page => {},
-        .bar => |b| if (b.of != .code and b.of != .page) return null,
+        .code, .crease, .unfold, .page, .table => {},
+        .bar => |b| if (b.of != .code and b.of != .page and b.of != .table) return null,
         else => return null,
     } else if (d.view != .preview or a.mouse.y < a.t.ch) return null;
-    return if (d.view == .text or d.view == .preview) .view else null;
+    return if (d.view == .text or d.view == .preview or d.view == .table) .view else null;
 }
 /// Fingers on a touchpad.
 fn fingers(a: *App, m: term.Mouse, act: ?Act) bool {
     if (m.kind == .wheel_left or m.kind == .wheel_right) {
+        const on = act != null and switch (act.?) {
+            .code, .crease, .unfold, .table => true,
+            .bar => |b| b.of == .code_x or b.of == .table_x,
+            else => false,
+        };
+        if (on and m.mods.none() and a.g.ready(a)) if (a.file()) |d| if (d.view == .text or d.view == .table) {
+            a.glide.left = 0;
+            const time = 280;
+            if (m.flung) push(a, .view_x, m.px * time, time) else _ = move(a, .view_x, m.px);
+            return true;
+        };
         if (m.flung) return false;
-        const d = a.file();
-        const on_text = act != null and (act.? == .code or act.? == .bar and act.?.bar.of == .code_x);
-        if (on_text and d != null and d.?.view == .text) {
-            // Text moves by whole columns.
-            a.glide.rest += m.px;
-            const by = @trunc(a.glide.rest / a.p.text.cw);
-            a.glide.rest -= by * a.p.text.cw;
-            const n: usize = @intFromFloat(@abs(by));
-            if (by < 0) d.?.left -|= n else d.?.left += n;
-            return n > 0;
-        }
     }
     if (smooth(a, m, act)) |of| {
         if (m.flung) {
@@ -406,11 +436,13 @@ pub fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
         return true;
     };
     if (d.view == .table and across) {
-        if (up) d.table.left -|= 1 else d.table.left += 1;
+        const by = 12 * a.p.text.cw;
+        push(a, .view_x, if (up) -by else by, 60);
         return true;
     }
     if (across) {
-        if (up) d.left -|= 6 else d.left += 6;
+        const by = 6 * a.p.text.cw;
+        push(a, .view_x, if (up) -by else by, 60);
         return true;
     }
     const n: usize = @intCast(if (m.mods.alt) a.set.wheel * 10 else a.set.wheel);

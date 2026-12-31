@@ -82,7 +82,7 @@ pub fn cellOf(a: *App, d: *Doc, pos: usize) ?[2]i32 {
 fn beside(a: *App, at: [2]i32, w: f32, h: f32, above: bool) Rect {
     const W = @as(f32, @floatFromInt(a.t.cols)) * a.t.cw;
     const H = @as(f32, @floatFromInt(a.t.rows)) * a.t.ch;
-    const x = a.p.text.x + @as(f32, @floatFromInt(at[0])) * a.p.text.cw;
+    const x = a.p.text.at(at[0]);
     const y = a.p.text.y + @as(f32, @floatFromInt(at[1])) * a.p.text.ch;
     const up = y - h - 4;
     const down = y + a.p.text.ch + 4;
@@ -139,7 +139,7 @@ fn drawCard(a: *App) void {
     for (d.hints.items) |x| if (x.pos == c.lo) {
         before += x.width;
     };
-    const word_x = a.p.text.x + @as(f32, @floatFromInt(at[0] + @as(i32, @intCast(before)))) * a.p.text.cw;
+    const word_x = a.p.text.at(at[0] + @as(i32, @intCast(before)));
     const word_y = a.p.text.y + @as(f32, @floatFromInt(at[1])) * a.p.text.ch;
     const under = word_y - sum < view.y;
     var y = if (under) @max(@min(word_y + a.p.text.ch, H - sum - 2), 2) else word_y;
@@ -286,7 +286,7 @@ fn drawList(a: *App) void {
     const rh = @round(size * 1.625);
     const px = @round(size / 3);
     const py = @round(size / 5);
-    const x0 = a.p.text.x + @as(f32, @floatFromInt(at[0])) * a.p.text.cw;
+    const x0 = a.p.text.at(at[0]);
     const y0 = a.p.text.y + @as(f32, @floatFromInt(at[1])) * a.p.text.ch;
     const y1 = y0 + a.p.text.ch;
     const prediction = @import("../zeta/view.zig").completionRow(a, d);
