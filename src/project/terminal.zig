@@ -1,5 +1,6 @@
 //! A shell in a panel below the code. libghostty keeps the screen and turns
-//! keys into what programs expect; this draws it and starts the shell.
+//! keys into what programs expect; this draws it and starts the shell. There is
+//! one shell for each window, which goes on while the panel is hidden.
 const std = @import("std");
 const linux = std.os.linux;
 const vt = @import("ghostty-vt");
