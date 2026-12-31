@@ -233,6 +233,25 @@ class Window(Harness):
         self.app.wait(timeout=4)
         self.assertEqual(self.path.read_text(), "new text")
 
+    def test_tabs_while_scrolled(self):
+        self.files = {"b.txt": "other file\n"}
+        self.start("line\n" * 200, args=("b.txt",))
+        w, h = self.size()
+
+        def tab(name):
+            line = self.screen().split(b"\n")[0].decode()
+            self.click((line.index(name) + 2) * w / len(line), 18, seconds=0.3)
+
+        tab("a.txt")
+        self.until(lambda: b"other file" not in self.screen(), "the first file is not shown")
+        # Stop between two rows, for each of these.
+        for _ in range(4):
+            self.click(w // 2, h // 2, button=5, seconds=0.4)
+            tab("b.txt")
+            self.until(lambda: b"other file" in self.screen(), "the tab did not take the click")
+            tab("a.txt")
+            self.until(lambda: b"other file" not in self.screen(), "the tab did not take the click")
+
     def test_close(self):
         self.start("text")
         w, _ = self.size()

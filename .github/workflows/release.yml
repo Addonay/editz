@@ -1,5 +1,5 @@
 # A tag such as v0.2.0 becomes a release, which running copies of Editz find
-# and install. src/update.zig expects this name for the archive, the program
+# and install. src/update.zig expects these names for the archive, the program
 # `editz` in it, and `editz 0.2.0` as the answer to --version.
 name: release
 
@@ -37,5 +37,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tar -czf editz-x86_64-linux.tar.gz -C zig-out/bin editz
-          gh release create "$GITHUB_REF_NAME" editz-x86_64-linux.tar.gz --verify-tag --generate-notes
+          file="editz-${GITHUB_REF_NAME#v}-x86_64-linux.tar.gz"
+          tar -czf "$file" -C zig-out/bin editz
+          files=("$file")
+          # 0.1.0 looks for an archive without the version in its name.
+          if [ "$GITHUB_REF_NAME" = v0.1.1 ]; then
+            cp "$file" editz-x86_64-linux.tar.gz
+            files+=(editz-x86_64-linux.tar.gz)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes

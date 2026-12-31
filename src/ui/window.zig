@@ -88,6 +88,7 @@ fn quoted(al: Allocator, s: []const u8) ![]const u8 {
 const Places = struct {
     exe: []const u8,
     entry: []const u8,
+    theme: []const u8,
     icons: [icons.len][]const u8,
 
     fn init(al: Allocator, env: *const Env) !Places {
@@ -98,13 +99,16 @@ const Places = struct {
         var p: Places = .{
             .exe = try std.fs.path.join(al, &.{ home, ".local/bin/editz" }),
             .entry = try std.fs.path.join(al, &.{ share, "applications", app_id ++ ".desktop" }),
+            .theme = try std.fs.path.join(al, &.{ share, "icons/hicolor" }),
             .icons = undefined,
         };
         for (icons, &p.icons) |x, *to| to.* = try std.fmt.allocPrint(al, "{s}/icons/hicolor/{d}x{d}/apps/" ++ app_id ++ ".png", .{ share, x.side, x.side });
         return p;
     }
-    /// Desktops that keep lists of these files look again.
+    /// Desktops that keep lists of these files look again. For icons they only
+    /// notice a change of the outermost folder.
     fn tell(p: *const Places, io: Io) void {
+        Io.Dir.cwd().setTimestampsNow(io, p.theme, .{}) catch {};
         const dir = std.fs.path.dirname(p.entry) orelse return;
         var child = std.process.spawn(io, .{ .argv = &.{ "update-desktop-database", "-q", dir }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
         _ = child.wait(io) catch {};
@@ -131,12 +135,14 @@ fn show(io: Io, al: Allocator, to: *const Places) !void {
         try cwd.createDirPath(io, std.fs.path.dirname(path).?);
         try cwd.writeFile(io, .{ .sub_path = path, .data = x.png });
     }
-    try cwd.writeFile(io, .{ .sub_path = to.entry, .data = try entryFor(al, to.exe) });
+    try cwd.writeFile(io, .{ .sub_path = to.entry, .data = try entryFor(al, to.exe, to.icons[icons.len - 2]) });
     to.tell(io);
 }
-/// The desktop's folder of programs may not be where it looks for them.
-fn entryFor(al: Allocator, exe: []const u8) ![]const u8 {
-    const whole = try std.mem.replaceOwned(u8, al, @embedFile("editz.desktop"), "\nExec=editz ", try std.fmt.allocPrint(al, "\nExec={s} ", .{try quoted(al, exe)}));
+/// The folder of programs may not be where the desktop looks for them, and it
+/// may not know of a new icon until the next login. So both are whole paths.
+fn entryFor(al: Allocator, exe: []const u8, picture: []const u8) ![]const u8 {
+    const named = try std.mem.replaceOwned(u8, al, @embedFile("editz.desktop"), "\nIcon=" ++ app_id ++ "\n", try std.fmt.allocPrint(al, "\nIcon={s}\n", .{picture}));
+    const whole = try std.mem.replaceOwned(u8, al, named, "\nExec=editz ", try std.fmt.allocPrint(al, "\nExec={s} ", .{try quoted(al, exe)}));
     return std.mem.replaceOwned(u8, al, whole, "\nTryExec=editz\n", try std.fmt.allocPrint(al, "\nTryExec={s}\n", .{exe}));
 }
 
@@ -161,9 +167,9 @@ test "desktop entry" {
     defer arena.deinit();
     const al = arena.allocator();
     try t.expectEqualStrings("\"/home/a b/x\"", try quoted(al, "/home/a b/x"));
-    const s = try entryFor(al, "/home/a b/editz");
+    const s = try entryFor(al, "/home/a b/editz", "/icons/x.png");
     try t.expect(std.mem.find(u8, s, "\nExec=\"/home/a b/editz\" -- %F\n") != null);
     try t.expect(std.mem.find(u8, s, "\nTryExec=/home/a b/editz\n") != null);
-    try t.expect(std.mem.find(u8, s, "\nIcon=" ++ app_id ++ "\n") != null);
+    try t.expect(std.mem.find(u8, s, "\nIcon=/icons/x.png\n") != null);
     try t.expectEqualStrings("\"/100%%/\\\\$x\"", try quoted(al, "/100%/$x"));
 }

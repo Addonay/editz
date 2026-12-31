@@ -47,7 +47,7 @@ pub fn put(a: *App, x: i32, y: i32, max: i32, color: Color, s: []const u8) i32 {
     return a.write(x, y, max, .{ .fg = color }, s);
 }
 pub fn hit(a: *App, b: Box, act: Act) void {
-    a.hits.append(a.gpa, .{ .r = a.px(b), .act = act, .pane = a.drawing }) catch {};
+    a.hitRect(a.px(b), act);
 }
 /// Like `px`, but on to the window's edge if the box ends at the last column.
 pub fn toEdge(a: *const App, b: Box) Rect {
@@ -55,7 +55,15 @@ pub fn toEdge(a: *const App, b: Box) Rect {
     if (b.x + b.w >= a.t.cols and a.t.graphics) r.w += 2 * a.t.cw;
     return r;
 }
-pub fn hitRect(a: *App, r: Rect, act: Act) void {
+pub fn hitRect(a: *App, whole: Rect, act: Act) void {
+    var r = whole;
+    // The first row of a scrolled view is partly behind the tabs, which are
+    // what a click there is for.
+    if (a.in_grid) {
+        r.y = @max(r.y, a.bounds.y);
+        r.h = whole.bottom() - r.y;
+        if (r.h <= 0) return;
+    }
     a.hits.append(a.gpa, .{ .r = r, .act = act, .pane = a.drawing }) catch {};
 }
 pub fn hovered(a: *const App, act: Act) bool {

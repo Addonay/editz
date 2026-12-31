@@ -4,6 +4,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import pty
 import shutil
@@ -17,6 +18,7 @@ from unittest import mock
 from window import Harness
 
 NEW = "9.9.9"
+OLD = re.search(r'\.version = "(.+?)"', (Path(__file__).resolve().parent.parent/"build.zig.zon").read_text())[1]
 
 
 class GitHub(BaseHTTPRequestHandler):
@@ -76,7 +78,7 @@ class Update(Harness):
         recipe.write_text(recipe.read_text().replace("from GitHub\") orelse false", f"from GitHub\") orelse {str(build.name != 'own').lower()}"))
         if build.name == "new":
             zon = build/"build.zig.zon"
-            zon.write_text(zon.read_text().replace('.version = "0.1.0"', f'.version = "{NEW}"'))
+            zon.write_text(zon.read_text().replace(f'.version = "{OLD}"', f'.version = "{NEW}"'))
 
     def setUp(self):
         GitHub.release, GitHub.slow = None, False
@@ -87,7 +89,7 @@ class Update(Harness):
         shutil.copy(self.old, self.exe)
 
     def offer(self, digest=None):
-        name = f"editz-{os.uname().machine}-linux.tar.gz"
+        name = f"editz-{NEW}-{os.uname().machine}-linux.tar.gz"
         GitHub.release = dict(tag_name="v" + NEW, assets=[dict(
             name=name, size=len(GitHub.archive), browser_download_url=self.site + "/file",
             digest="sha256:" + (digest or hashlib.sha256(GitHub.archive).hexdigest()))])
@@ -138,7 +140,7 @@ class Update(Harness):
         self.offer(digest="0" * 64)
         self.start("x")
         self.says(b"the download is damaged")
-        self.assertEqual(self.version(), "0.1.0")
+        self.assertEqual(self.version(), OLD)
         self.assertEqual([p.name for p in self.bin.iterdir()], ["editz"])
 
     def test_nothing_to_find(self):
@@ -152,7 +154,7 @@ class Update(Harness):
         self.offer()
         self.start("x", auto_update=False)
         self.read(2.5)
-        self.assertEqual(self.version(), "0.1.0")
+        self.assertEqual(self.version(), OLD)
 
     def test_an_own_build_is_left_alone(self):
         shutil.copy(self.own, self.exe)
@@ -162,7 +164,7 @@ class Update(Harness):
         self.assertNotIn(NEW.encode(), self.output)
         self.ask("check for updates")
         self.says(f"Editz {NEW} is available".encode())
-        self.assertEqual(self.version(), "0.1.0")
+        self.assertEqual(self.version(), OLD)
 
     def test_quitting_while_it_downloads(self):
         self.offer()
@@ -171,12 +173,16 @@ class Update(Harness):
         self.says(b"Downloading")
         self.key(b"\x11")
         self.app.wait(timeout=2)
-        self.assertEqual(self.version(), "0.1.0")
+        self.assertEqual(self.version(), OLD)
         self.assertEqual([p.name for p in self.bin.iterdir()], ["editz"])
 
     def test_reload_asks_about_unsaved_files_and_keeps_the_size(self):
         self.start("one\n")
+        # No longer maximized; only then does its size count.
+        self.x("mousemove", "--window", self.win, 800, 18, "click", "--repeat", 2, "--delay", 60, 1)
+        self.until(lambda: "1360x796" in self.x("getwindowgeometry", self.win), "the window is still maximized")
         self.x("windowsize", "--sync", self.win, 900, 600)
+        self.read(0.3)
         self.key(b"new ")
         self.ask("editz: reload")
         self.says(b"unsaved changes")

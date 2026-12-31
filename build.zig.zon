@@ -1,7 +1,7 @@
 .{
     .name = .editz_gui,
     .fingerprint = 0x217356952983e45e,
-    .version = "0.1.0",
+    .version = "0.1.1",
     .minimum_zig_version = "0.17.1",
     .paths = .{ "src", "assets", "build.zig", "build.zig.zon", "README.md", "tests", "test_runner.zig" },
     .dependencies = .{

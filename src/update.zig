@@ -20,8 +20,10 @@ const latest = "https://api.github.com/repos/Addonay/editz/releases/latest";
 const releases = "https://github.com/Addonay/editz/releases";
 /// What curl may speak, also after it is sent elsewhere.
 const protocols = "=https";
-/// The file of a release for this computer. It holds the program, `editz`.
-pub const asset = "editz-" ++ @tagName(@import("builtin").cpu.arch) ++ "-linux.tar.gz";
+/// The archive of a version, as .github/workflows/release.yml names it.
+fn assetOf(al: Allocator, of: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(al, "editz-{s}-{s}-linux.tar.gz", .{ of, @tagName(@import("builtin").cpu.arch) });
+}
 
 const minute = 60 * std.time.ms_per_s;
 const pause = 60 * minute;
@@ -315,7 +317,7 @@ const Job = struct {
         if (std.mem.eql(u8, code, "404")) return j.fail("there is no release yet", .{});
         if (std.mem.eql(u8, code, "403") or std.mem.eql(u8, code, "429")) return j.fail("GitHub wants us to ask later", .{});
         if (!std.mem.eql(u8, code, "200")) return j.fail("GitHub answers with {s}", .{code});
-        const r = try read(al, said[0..cut], asset);
+        const r = try read(al, said[0..cut]);
         if (!newer(r.version, j.known)) {
             j.end_as = .current;
             return;
@@ -354,7 +356,7 @@ const Job = struct {
             },
         };
         defer cwd.deleteTree(j.io, dir) catch {};
-        j.archive = try std.fs.path.join(al, &.{ dir, asset });
+        j.archive = try std.fs.path.join(al, &.{ dir, "editz.tar.gz" });
         j.size = file.size;
         j.step.store(.loading, .release);
         log.info("Fetching Editz {s}: {d} bytes", .{ r.version, file.size });
@@ -404,7 +406,7 @@ const Release = struct {
     file: ?struct { url: []const u8, size: u64, sha256: []const u8 } = null,
 };
 /// What GitHub tells about a release.
-fn read(al: Allocator, json: []const u8, wanted: []const u8) !Release {
+fn read(al: Allocator, json: []const u8) !Release {
     const v = std.json.parseFromSliceLeaky(struct {
         tag_name: []const u8,
         assets: []const struct { name: []const u8, size: u64, digest: ?[]const u8 = null, browser_download_url: []const u8 } = &.{},
@@ -412,6 +414,7 @@ fn read(al: Allocator, json: []const u8, wanted: []const u8) !Release {
     var out: Release = .{ .version = std.mem.trimStart(u8, v.tag_name, "v") };
     _ = std.SemanticVersion.parse(out.version) catch return error.BadAnswer;
     if (out.version.len > 32) return error.BadAnswer;
+    const wanted = try assetOf(al, out.version);
     for (v.assets) |x| if (std.mem.eql(u8, x.name, wanted)) {
         const start_ = "sha256:";
         const sum = x.digest orelse continue;
@@ -433,16 +436,16 @@ test read {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const al = arena.allocator();
-    const r = try read(al,
+    const r = try read(al, try std.mem.replaceOwned(u8, al,
         \\{"tag_name": "v1.2.3", "draft": false, "assets": [
         \\  {"name": "other", "size": 1, "browser_download_url": "https://x/other"},
         \\  {"name": "mine", "size": 42, "digest": "sha256:abc", "browser_download_url": "https://x/mine"}]}
-    , "mine");
+    , "mine", try assetOf(al, "1.2.3")));
     try t.expectEqualStrings("1.2.3", r.version);
     try t.expectEqual(42, r.file.?.size);
     try t.expectEqualStrings("abc", r.file.?.sha256);
     // Without a sum there is no way to tell that it arrived whole.
-    try t.expect((try read(al, "{\"tag_name\": \"1.0.0\", \"assets\": [{\"name\": \"mine\", \"size\": 1, \"browser_download_url\": \"u\"}]}", "mine")).file == null);
-    try t.expectError(error.BadAnswer, read(al, "{\"tag_name\": \"nightly\"}", "mine"));
-    try t.expectError(error.BadAnswer, read(al, "{\"message\": \"Not Found\"}", "mine"));
+    try t.expect((try read(al, try std.mem.replaceOwned(u8, al, "{\"tag_name\": \"1.0.0\", \"assets\": [{\"name\": \"mine\", \"size\": 1, \"browser_download_url\": \"u\"}]}", "mine", try assetOf(al, "1.0.0")))).file == null);
+    try t.expectError(error.BadAnswer, read(al, "{\"tag_name\": \"nightly\"}"));
+    try t.expectError(error.BadAnswer, read(al, "{\"message\": \"Not Found\"}"));
 }
