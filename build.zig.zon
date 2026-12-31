@@ -3,19 +3,27 @@
     .fingerprint = 0x217356952983e45e,
     .version = "0.1.0",
     .minimum_zig_version = "0.17.1",
-    .paths = .{ "src", "build.zig", "build.zig.zon", "README.md", "tests" },
+    .paths = .{ "src", "assets", "build.zig", "build.zig.zon", "README.md", "tests", "test_runner.zig" },
     .dependencies = .{
-        .zer0 = .{
-            .url = "git+https://github.com/Addonay/zer0.git?ref=v0.9.0#4efcfff798c63c2e180bcda0c9df5fa282b4570a",
-            .hash = "zer0-0.9.0-zDMS5jS2YgCwCrgUJ6IkvI-41NwtNBKQouE0NbXiKHqj",
+        .gpu = .{
+            .url = "git+https://github.com/Addonay/gpu.git#9527ec429e9c8e889853e9ccbe0615199f3a6088",
+            .hash = "gpu-0.1.0-ZvSp6VuDKACKQ-RYPR0hNdNwTMIkJXUOpfaanyx0pl_z",
         },
         .zafi = .{
-            .url = "git+https://github.com/Addonay/zafi.git#fcc8d7e9db3a3c7962f472fe48aa0b64b5f116be",
-            .hash = "zafi-0.5.1-gvFdNkVSGAAdRGMif_-lDCinaFZ3tORaQscl5lsMA8-o",
+            .url = "git+https://github.com/Addonay/zafi.git?ref=v0.6.1#34e00a9f9de79b49653d1742668ecc666506ca94",
+            .hash = "zafi-0.6.1-gvFdNlmcGgCGGVhMpF2xUqsCJBArd8edNffGqhvZtfU3",
         },
-        .cozmic = .{
-            .url = "git+https://github.com/Addonay/cozmic.git#60f33b6259c4f76bcae2ea9335afb3835c8fc17d",
-            .hash = "cozmic-0.3.0-wv6CLbh_KQCkqYgSyzeZSvg9vsqXwjSRRRc85HkUYyaQ",
+        .wuffz = .{
+            .url = "git+https://github.com/Addonay/wuffz.git?ref=v0.1.0#daf472979a2a12b5749ac833c21fde1cb6c0feba",
+            .hash = "wuffz-0.1.0-Xe_Wf_LmLQDu65l9jj-7-yvIRYNyuM_f1YmQ5eb-6JjQ",
+        },
+        .zvg = .{
+            .url = "git+https://github.com/Addonay/zvg.git?ref=v0.1.1#c66114e98cb53c91a5ea15f9d889c1c95f37917c",
+            .hash = "zvg-0.1.1-xUR0mGneIQAVhUPPxXNBzuo4arzlvNJ_jco66PqWuJAt",
+        },
+        .zer0 = .{
+            .url = "git+https://github.com/Addonay/zer0.git?ref=v0.10.0#5e1320c4205a8c1344f02fd428f6002db1c8c5d8",
+            .hash = "zer0-0.10.0-zDMS5sK8YgDEa2hTPidU6bPugdhO9amCtWVK6f5VzGqz",
         },
     },
 }

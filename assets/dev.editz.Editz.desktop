@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Editz
+GenericName=Text Editor
+Comment=Edit code and text
+TryExec=editz
+Exec=editz -- %F
+Icon=dev.editz.Editz
+Terminal=false
+Categories=Utility;TextEditor;Development;IDE;
+Keywords=code;text;editor;ide;
+MimeType=text/plain;application/x-zerosize;
+StartupWMClass=dev.editz.Editz

@@ -1,161 +1,257 @@
-"""Drive the native window on an isolated X11 server. Run after zig build."""
-import os
-from pathlib import Path
+"""The window itself: its buttons, keyboard, mouse, clipboard and closing."""
+import json
 import subprocess
-import tempfile
-import time
+import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-EXE = ROOT / "zig-out/bin/editz"
+from window import Harness
 
 
-def x(*args):
-    return subprocess.check_output(["xdotool", *map(str, args)], timeout=4).decode().strip()
+class Window(Harness):
+    def size(self):
+        out = self.x("getwindowgeometry", "--shell", self.win)
+        got = dict(line.split("=") for line in out.splitlines())
+        return int(got["WIDTH"]), int(got["HEIGHT"])
 
+    def title(self):
+        return self.x("getwindowname", self.win)
 
-def key(*args):
-    x("key", "--delay", 55, *args)
-    time.sleep(.16)
+    def saved(self, expected, path=None):
+        self.key(b"\x13")
+        path = path or self.path
+        self.until(lambda: path.exists() and path.read_bytes() == expected,
+                   f"expected {expected!r}, got {path.read_bytes() if path.exists() else None!r}")
 
+    def pixel(self, x, y):
+        shot = subprocess.run(["import", "-window", self.win, "-crop", f"1x1+{x}+{y}", "-depth", "8", "rgb:-"],
+                              env=self.env, check=True, stdout=subprocess.PIPE).stdout
+        return tuple(shot[:3])
 
-def type_text(value):
-    x("type", "--delay", 20, value)
-    time.sleep(.16)
+    def test_typing_undo_and_line_endings(self):
+        self.start(b"one\r\ntwo\r\n")
+        self.key(b"\x1b[B\x1b[C")
+        self.key(b"abc")
+        self.saved(b"one\r\ntabcwo\r\n")
+        self.key(b"\x1a")
+        self.saved(b"one\r\ntwo\r\n")
 
+    def test_clipboard(self):
+        self.start("first\nsecond")
+        self.key(b"\x1b[1;2F\x03")
+        self.key(b"\x1b[1;5F\x16", 0.4)
+        self.saved(b"first\nsecondfirst")
 
-def until(check, description):
-    end = time.monotonic() + 4
-    while time.monotonic() < end:
-        if check():
-            return
-        time.sleep(.05)
-    raise AssertionError(description)
+    def test_drag_selects(self):
+        self.start("some words here\nmore")
+        self.x("mousemove", "--window", self.win, 500, 43, "mousedown", 1)
+        self.x("mousemove", "--window", self.win, 300, 43)
+        self.x("mousemove", "--window", self.win, 5, 43, "mouseup", 1)
+        self.read(0.2)
+        self.key(b"x")
+        self.saved(b"x\nmore")
 
+    def test_themes(self):
+        self.start("text")
+        w, _ = self.size()
+        self.key(b"\x10", 0.4)
+        self.assertIn(b"buffer search", self.output)
+        self.key(b"\x1b", 0.3)
+        self.key(b"\x1b[44;5u", 0.4)
+        self.click_text(b"Appearance")
+        self.read(0.4)
+        # Themes are in a list that opens.
+        self.click_text(b"One Dark Pro")
+        self.read(0.4)
+        self.click_text(b"GitHub Light")
+        self.until(lambda: self.settings().get("theme") == "GitHub Light", "the theme did not change")
+        self.key(b"\x1b", 0.4)
+        self.until(lambda: min(self.pixel(w // 2, 400)) > 230, "the editor is not light")
 
-def saved(path, expected):
-    key("ctrl+s")
-    until(lambda: path.exists() and path.read_bytes() == expected,
-          f"expected {expected!r} in {path.name}, got {path.read_bytes() if path.exists() else None!r}")
+    def settings(self):
+        return json.loads((self.home/"config/editz-gui/settings.json").read_text())
 
+    def test_theme_selector(self):
+        self.start("text", theme="One Dark")
+        w, _ = self.size()
+        dark = lambda: max(self.pixel(w // 2, 700)) < 90
+        self.until(dark, "the editor is not dark")
+        self.key(b"\x0b", 0.2)
+        self.key(b"t", 0.4)
+        self.assertIn(b"Select Theme", self.screen())
+        # The window shows a theme before it is chosen.
+        self.key(b"GitHub Light", 0.4)
+        self.until(lambda: not dark(), "no preview")
+        self.key(b"\x1b", 0.4)
+        self.until(dark, "the preview stayed")
+        self.assertEqual(self.settings()["theme"], "One Dark")
+        self.key(b"\x0b", 0.2)
+        self.key(b"t", 0.3)
+        self.key(b"GitHub Light\r", 0.4)
+        self.until(lambda: self.settings().get("theme") == "GitHub Light", "the theme did not change")
 
-def run(folder):
-    path = folder / "alpha.txt"
-    path.write_bytes(b"one\r\ntwo\r\n")
-    other = folder / "beta.txt"
-    other.write_bytes(b"beta")
-    nested = folder / "src"
-    nested.mkdir()
-    (nested / "main.zig").write_text("const one = 1;\n")
-    with subprocess.Popen([EXE, "alpha.txt:2:2", "beta.txt"], cwd=folder,
-                          stderr=subprocess.PIPE, text=True) as app:
-        try:
-            win = x("search", "--sync", "--onlyvisible", "--name", "editz").splitlines()[-1]
-            x("windowfocus", win)
-            time.sleep(.75)
-            def title(name):
-                until(lambda: name in x("getwindowname", win), "expected tab " + name)
-            title("alpha.txt")
-            type_text("abc")
-            saved(path, b"one\r\ntabcwo\r\n")
-            key("ctrl+z")
-            saved(path, b"one\r\ntwo\r\n")
-            key("ctrl+y")
-            saved(path, b"one\r\ntabcwo\r\n")
-            key("ctrl+f")
-            type_text("abc")
-            key("Return", "Escape")
-            type_text("x")
-            saved(path, b"one\r\ntxwo\r\n")
-            key("ctrl+h")
-            type_text("o")
-            key("Tab")
-            type_text("00")
-            key("ctrl+Return", "Escape")
-            saved(path, b"00ne\r\ntxw00\r\n")
-            key("ctrl+z")
-            saved(path, b"one\r\ntxwo\r\n")
-            key("ctrl+Home", "shift+End", "ctrl+c", "ctrl+Tab")
-            title("beta.txt")
-            key("ctrl+End", "ctrl+v")
-            time.sleep(.25)
-            saved(other, b"betaone")
-            x("mousemove", "--window", win, 58, 12, "click", 1)
-            title("alpha.txt")
-            key("ctrl+e")
-            type_text("mnzig")
-            key("Return")
-            title("main.zig")
-            key("ctrl+n")
-            title("untitled")
-            type_text("fresh")
-            key("ctrl+s")
-            type_text("new.txt")
-            key("Return")
-            title("new.txt")
-            assert (folder / "new.txt").read_bytes() == b"fresh"
-            key("ctrl+p")
-            type_text("toggle sidebar")
-            key("Return", "ctrl+b")
-            x("windowsize", win, 680, 440)
-            time.sleep(.4)
-            x("windowsize", win, 1360, 756)
-            time.sleep(.4)
-            # The tree is on the right. src is expanded, with main.zig under it.
-            x("mousemove", "--window", win, 1190, 66, "click", 1)
-            title("main.zig")
-            type_text("draft")
-            key("ctrl+q", "Escape")
-            assert app.poll() is None
-            key("ctrl+w", "d")
-            title("new.txt")
-            assert (nested / "main.zig").read_text() == "const one = 1;\n"
-            key("ctrl+End")
-            type_text("local")
-            (folder / "new.txt").write_bytes(b"outside")
-            key("ctrl+s")
-            assert (folder / "new.txt").read_bytes() == b"outside"
-            key("ctrl+shift+s")
-            type_text("beta.txt")
-            key("Return")
-            assert other.read_bytes() == b"betaone"
-            key("ctrl+a")
-            type_text("recovered.txt")
-            key("Return")
-            title("recovered.txt")
-            assert (folder / "recovered.txt").read_bytes() == b"freshlocal", (folder / "recovered.txt").read_bytes()
-            # Exercise selecting text with native pointer coordinates.
-            # Begin at the start of the first row and drag well past it.
-            x("mousemove", "--window", win, 60, 41, "mousedown", 1,
-              "mousemove", "--window", win, 370, 41, "mouseup", 1)
-            type_text("done")
-            saved(folder / "recovered.txt", b"done")
-            key("ctrl+n")
-            type_text("last")
-            key("ctrl+q", "s")
-            type_text("last.txt")
-            key("Return")
-            assert app.wait(timeout=4) == 0
-            assert (folder / "last.txt").read_bytes() == b"last"
-        finally:
-            if app.poll() is None:
-                app.kill()
-                app.wait()
-            log = app.stderr.read()
-            if log:
-                print(log)
-            assert "leaked" not in log and "panic:" not in log
+    def test_language(self):
+        self.start("const x = 1;\n", name="thing.odd")
+        self.assertIn(b"Unknown", self.screen())
+        w, h = self.size()
+        # The words at the end of the status bar are apart from each other.
+        line = next(l for l in self.screen().split(b"\n") if b"Unknown" in l).decode()
+        cell = w / len(line)
+        self.click(int((line.index("Unknown") + 3) * cell), h - 12, seconds=0.4)
+        self.until(lambda: b"JavaScript" in self.screen(), "the list did not open")
+        self.key(b"zig", 0.3)
+        self.key(b"\r", 0.4)
+        self.assertNotIn(b"Unknown", self.screen())
+        self.assertIn(b" Zig ", self.screen())
+        self.key(b"\x0b", 0.2)
+        self.key(b"m", 0.4)
+        self.assertIn(b"(current)", self.screen())
+        self.key(b"plain text\r", 0.4)
+        self.assertIn(b"Plain Text", self.screen())
+
+    def test_sizes(self):
+        self.start("text", ui_size=16, code_size=20)
+        both = lambda: (self.settings().get("ui_size"), self.settings().get("code_size"))
+        for key, expected in ((b"\x1b[61;5u", (16, 21)), (b"\x1b[45;5u", (16, 20)), (b"\x1b[45;5u", (16, 19)),
+                              (b"\x1b[61;6u", (17, 20)), (b"\x1b[45;6u", (16, 19))):
+            self.key(key, 0.3)
+            self.until(lambda: both() == expected, f"expected {expected}, got {both()}")
+
+    def test_keymap(self):
+        self.start("one\ntwo")
+        self.key(b"\x0b", 0.2)
+        self.key(b"\x13", 0.4)
+        self.assertIn(b"Keymap Editor", self.screen())
+        self.key(b"duplicate line down", 0.3)
+        self.key(b"\x1b[B\r", 0.4)
+        self.assertIn(b"Edit Keystroke", self.screen())
+        self.key(b"\x1b[57;5u", 0.3)
+        self.click_text(b"Save")
+        self.until(lambda: "ctrl+9" in json.dumps(self.settings()).lower(), "the key was not saved")
+        self.key(b"\x17", 0.4)
+        self.key(b"\x1b[57;5u", 0.3)
+        self.saved(b"one\none\ntwo")
+
+    def search(self, text):
+        self.key(b"\x1b[102;6u", 0.4)
+        self.key(text, 0.8)
+
+    def test_search_everywhere(self):
+        self.files = {"src/b.txt": "a needle\n", "c.md": "needle needle\n"}
+        self.start("no\nneedle here\n")
+        self.search(b"needle")
+        self.assertIn(b"1/4", self.screen())
+        for name in (b"a.txt", b"b.txt", b"c.md"):
+            self.assertIn(name, self.screen())
+        # To the results, on to the next match, and into its file.
+        self.key(b"\x1b[B", 0.2)
+        self.key(b"\x1b[B", 0.2)
+        self.assertIn(b"2/4", self.screen())
+        self.key(b"\r", 0.5)
+        self.assertIn("c.md", self.title())
+        self.key(b"pin", 0.2)
+        self.saved(b"pin needle\n", self.home/"c.md")
+
+    def test_replace_everywhere(self):
+        self.files = {"src/b.txt": "a needle\n", "c.md": "needle needle\n"}
+        self.start("no\nneedle here\n")
+        (self.home/"c.md").chmod(0o640)
+        self.search(b"needle")
+        self.key(b"\x08", 0.3)
+        self.key(b"pin", 0.3)
+        self.key(b"\x1b[13;5u", 1)
+        b, c = self.home/"src/b.txt", self.home/"c.md"
+        self.until(lambda: b.read_text() == "a pin\n" and c.read_text() == "pin pin\n", "not replaced")
+        self.assertEqual(c.stat().st_mode & 0o777, 0o640)
+        self.key(b"\x1a", 1)
+        self.until(lambda: b.read_text() == "a needle\n" and c.read_text() == "needle needle\n", "not taken back")
+        self.assertEqual(self.path.read_text(), "no\nneedle here\n")
+
+    def test_tabs_share_a_row_with_the_buttons(self):
+        self.files = {"home/b.txt": "other"}
+        self.start("text", args=("home/b.txt",), side_open=True, side_right=True)
+        w, _ = self.size()
+        first = self.screen().split(b"\n")[0]
+        self.assertIn(b"a.txt", first)
+        self.assertIn(b"home", first)  # the project, over the sidebar
+        self.click(150, 1)  # also at the very edge, where a resize begins
+        self.assertIsNone(self.app.poll())
+        self.click(150, 18, seconds=0.4)
+        self.until(lambda: "b.txt" in self.title(), self.title())
+        # Between the tabs and the sidebar there is nothing to click.
+        self.click(w // 2, 18, seconds=0.4)
+        self.assertIn("b.txt", self.title())
+
+    def test_scrolling(self):
+        self.start("".join(f"line {i}\n" for i in range(300)))
+        self.click(500, 300)
+        self.x("click", "--repeat", 10, "--delay", 10, 5)
+        self.read(0.8)
+        self.assertIn(b"line 30 ", self.screen())
+        self.assertNotIn(b"line 28 ", self.screen())
+        self.x("click", "--repeat", 40, "--delay", 10, 4)
+        self.read(0.8)
+        self.assertIn(b"line 0 ", self.screen())
+
+    def test_rounded_corners(self):
+        self.start("text", theme="GitHub Light")
+        w, h = self.size()
+        # Maximized it has none.
+        self.until(lambda: min(self.pixel(0, 0)) > 200, "the corner is not filled")
+        self.x("mousemove", "--window", self.win, w // 2, 18, "click", "--repeat", 2, "--delay", 60, 1)
+        self.until(lambda: self.size() != (w, h), "the window is still maximized")
+        self.read(0.3)
+        w, h = self.size()
+        self.assertEqual((w, h), (1360, 796))
+        self.until(lambda: min(self.pixel(w // 2, 5)) > 200, f"the first row is not light: {self.pixel(w // 2, 5)}")
+        # The black root window shows through.
+        for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+            self.assertEqual(self.pixel(x, y), (0, 0, 0))
+
+    def test_resizing(self):
+        self.start("text")
+        for w, h in ((680, 440), (300, 200), (1500, 900), (1360, 756)):
+            self.x("windowsize", self.win, w, h)
+            self.read(0.3)
+            self.assertIsNone(self.app.poll())
+        self.assertEqual(self.size(), (1360, 756))
+        self.key(b"a")
+        self.saved(b"atext")
+
+    def test_title_names_the_file(self):
+        self.start("text")
+        self.until(lambda: "a.txt" in self.title(), self.title())
+
+    def test_close_asks_first(self):
+        self.start("text")
+        self.key(b"new ")
+        w, _ = self.size()
+        self.click(w - 22, 18, seconds=0.4)
+        self.assertIsNone(self.app.poll())
+        self.key(b"\x1b")
+        self.assertEqual(self.path.read_text(), "text")
+        self.click(w - 22, 18, seconds=0.4)
+        self.key(b"s")
+        self.app.wait(timeout=4)
+        self.assertEqual(self.path.read_text(), "new text")
+
+    def test_close(self):
+        self.start("text")
+        w, _ = self.size()
+        self.click(w - 22, 18)
+        self.app.wait(timeout=4)
+
+    def test_settings_of_the_terminal_stay(self):
+        self.start("text")
+        self.key(b"\x1b")
+        self.stop()
+        own = self.home/"config/editz-gui/settings.json"
+        own.unlink()
+        theirs = self.home/"config/editz/settings.json"
+        theirs.parent.mkdir()
+        theirs.write_text('{"theme": "Nord"}')
+        subprocess.run([self.exe, "--smoke", "a.txt"], cwd=self.home, env=self.app_env, check=True, timeout=20)
+        self.assertEqual(json.loads(own.read_text())["theme"], "Nord")
+        self.assertEqual(theirs.read_text(), '{"theme": "Nord"}')
 
 
 if __name__ == "__main__":
-    if not os.environ.get("EDITZ_TEST_DISPLAY"):
-        env = dict(os.environ, EDITZ_TEST_DISPLAY="yes", ZER0_BACKEND="x11")
-        env.pop("WAYLAND_DISPLAY", None)
-        icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
-        if icds:
-            env["VK_DRIVER_FILES"] = str(icds[0])
-        subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1600x960x24",
-                        "python3", "-B", str(Path(__file__).resolve())], env=env, check=True)
-    else:
-        with tempfile.TemporaryDirectory() as tmp:
-            run(Path(tmp))
-        print("GUI checks passed")
+    unittest.main()
