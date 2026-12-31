@@ -56,6 +56,7 @@ pub fn pointer(a: *App) !void {
         .carry => if (a.carry != null and a.carry.?.on) "grabbing" else "default",
         .divider => a.divideShape(a.divider),
         .run_edge => "ns-resize",
+        .terminal_edge => "ew-resize",
         .run_text, .terminal => "text",
         .select, .words, .lines, .page => "text",
         .block => "crosshair",
@@ -75,10 +76,11 @@ pub fn pointer(a: *App) !void {
                 .commit, .branch, .sync, .check, .see_commit, .copy_commit, .unshallow => "pointer",
                 else => "default",
             },
-            .terminal => |x| switch (x) {
+            .terminal => |x| switch (x.do) {
                 .screen => "text",
+                .edge => "ew-resize",
                 .head => "default",
-                .close => "pointer",
+                else => "pointer",
             },
             .panel => |x| panel.pointer(x),
             .keys => |x| keymap.pointer(x),
@@ -244,10 +246,13 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
         a.focus = .code;
         return true;
     }
-    if (a.focus == .terminal and on != .terminal and on != .bar and on != .run and on != .cmd) a.focus = .code;
+    if (a.focus == .terminal and on != .terminal and on != .bar and on != .run and on != .cmd and on != .divider) {
+        a.focus = .code;
+        if (a.filled == .terminal) a.filled = .none;
+    }
     if (a.focus == .name and on != .name_field) a.unname();
     if (on != .run and on != .block) a.run.marked = .{ 0, 0 };
-    if (m.button == .right and a.focus != .prompt and try menu.open(a, on)) return true;
+    if (m.button == .right and a.focus != .prompt and try menu.open(a, on, m.mods)) return true;
     switch (on) {
         .block, .panel, .intel, .menu => {},
         .git => |x| try changes.click(a, x, m.button == .right),
@@ -309,7 +314,8 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
         },
         .name_field => {},
         .side => |x| {
-            const on_top = a.set.side_open and a.side == x;
+            const on_top = a.set.side_open and a.side == x and a.filled != .view;
+            if (a.filled == .view) a.filled = .none;
             a.set.side_open = !on_top;
             if (on_top) {
                 if (a.focus != .settings) a.focus = .code;
@@ -437,6 +443,7 @@ pub fn dragging(a: *App) !void {
         .divider => panes.pullEdge(a),
         .run_edge => runner.dragEdge(a),
         .run_text => runner.dragText(a),
+        .terminal_edge => terminal.dragEdge(a),
         .terminal => try terminal.drag(a),
         .page => view.drag(a),
         .carry => if (a.carry) |*c| {

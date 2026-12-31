@@ -101,7 +101,7 @@ pub fn pullBar(a: *App) void {
             a.run.skip = 0;
             a.run.follow = false;
         },
-        .terminal => terminal.scrollTo(a, n),
+        .terminal => terminal.scrollTo(a, b.id.pane, n),
         .settings => {
             a.panel.scroll = @floatCast(v);
             a.panel.follow = false;
@@ -343,7 +343,7 @@ pub fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
         return true;
     };
     if (act) |x| if (x == .terminal or x == .bar and x.bar.of == .terminal) {
-        if (!flat) terminal.wheel(a, up, m.mods);
+        if (!flat) terminal.wheel(a, if (x == .bar) x.bar.pane else x.terminal.on, up, m.mods);
         return !flat;
     };
     if (act) |x| if (x == .run or x == .bar and x.bar.of == .run) {

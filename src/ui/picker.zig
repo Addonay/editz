@@ -738,7 +738,7 @@ pub fn name(c: Cmd) []const u8 {
                 .focus_tree, .new_here, .folder_here, .fold_all, .undo_move => "project panel",
                 .servers, .server_log, .restart_servers => "language server",
                 .problems => "diagnostics",
-                .run_file, .run_project, .run_again, .run_stop, .run_panel, .terminal => "task",
+                .run_file, .run_project, .run_again, .run_stop, .run_panel, .terminal, .terminal_new, .terminal_close, .terminal_right, .terminal_down, .terminal_left, .terminal_up, .dock_left, .dock_bottom, .dock_right, .terminal_settings => "task",
                 .git_panel, .changes, .next_change, .prev_change, .undo_change, .file_history, .stash, .stashes, .amend, .blame, .commit, .stage_all, .unstage_all, .branches, .fetch, .pull, .push => "git",
                 .note_run, .note_run_next, .note_run_all, .note_interrupt, .note_restart, .note_add_code, .note_add_text, .note_kind, .note_up, .note_down, .note_delete, .note_clear => "notebook",
                 else => "editor",

@@ -31,7 +31,7 @@ const moving = @import("../project/moving.zig");
 const App = @import("ui.zig").App;
 const explain = @import("ui.zig").App.explain;
 
-pub const Cmd = enum { terminal, projects, settings, themes, icon_themes, language, keymap, settings_file, log, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, preview_side, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, all_bigger, all_smaller, all_normal, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, undo_move, file_history, stash, stashes, amend, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, zeta_menu, zeta_login, zeta_logout, zeta_refresh, zeta_account, zeta_privacy, zeta_provider, zeta_buffer, zeta_language, zeta_all, zeta_mode, zeta_clear, zeta_show, zeta_accept, zeta_word, zeta_line, zeta_dismiss, update, notes, reload, quit };
+pub const Cmd = enum { terminal, terminal_new, terminal_close, terminal_right, terminal_down, terminal_left, terminal_up, dock_left, dock_bottom, dock_right, terminal_settings, fill, projects, settings, themes, icon_themes, language, keymap, settings_file, log, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, preview_side, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, all_bigger, all_smaller, all_normal, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, undo_move, file_history, stash, stashes, amend, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, zeta_menu, zeta_login, zeta_logout, zeta_refresh, zeta_account, zeta_privacy, zeta_provider, zeta_buffer, zeta_language, zeta_all, zeta_mode, zeta_clear, zeta_show, zeta_accept, zeta_word, zeta_line, zeta_dismiss, update, notes, reload, quit };
 
 pub const Entry = struct { cmd: Cmd, title: []const u8, keys: []const Bind };
 
@@ -153,6 +153,17 @@ pub const commands = [_]Entry{
     .{ .cmd = .run_again, .title = "Run the same again", .keys = &.{} },
     .{ .cmd = .run_stop, .title = "Stop what is running", .keys = &.{} },
     .{ .cmd = .terminal, .title = "Show or hide the terminal", .keys = &.{ctrl('j')} },
+    .{ .cmd = .terminal_new, .title = "New terminal", .keys = &.{ctrlShift('`')} },
+    .{ .cmd = .terminal_close, .title = "Close this terminal", .keys = &.{} },
+    .{ .cmd = .terminal_right, .title = "Split the terminal to the right", .keys = &.{ctrlShift('5')} },
+    .{ .cmd = .terminal_down, .title = "Split the terminal downwards", .keys = &.{} },
+    .{ .cmd = .terminal_left, .title = "Split the terminal to the left", .keys = &.{} },
+    .{ .cmd = .terminal_up, .title = "Split the terminal upwards", .keys = &.{} },
+    .{ .cmd = .dock_left, .title = "Terminal on the left", .keys = &.{} },
+    .{ .cmd = .dock_bottom, .title = "Terminal at the bottom", .keys = &.{} },
+    .{ .cmd = .dock_right, .title = "Terminal on the right", .keys = &.{} },
+    .{ .cmd = .fill, .title = "Fill the window with this view, or stop that", .keys = &.{.{ .code = key.escape, .mods = .{ .shift = true } }} },
+    .{ .cmd = .terminal_settings, .title = "Terminal settings", .keys = &.{} },
     .{ .cmd = .run_panel, .title = "Show or hide the output panel", .keys = &.{alt('r')} },
     .{ .cmd = .bigger, .title = "Make code bigger", .keys = &.{ alt('='), ctrl('=') } },
     .{ .cmd = .smaller, .title = "Make code smaller", .keys = &.{ alt('-'), ctrl('-') } },
@@ -247,6 +258,7 @@ fn needsText(c: Cmd) bool {
 }
 
 pub fn command(a: *App, c: Cmd) anyerror!void {
+    if (a.focus == .terminal and try terminal.does(a, c)) return;
     if (c == .copy and try runner.copy(a)) return;
     if (c == .undo_move or c == .undo and a.focus == .tree and a.moving.done.items.len > 0) return moving.undo(a);
     if (a.focus == .code) if (a.file()) |d| if (d.view == .search or d.view == .keymap) {
@@ -287,6 +299,22 @@ pub fn command(a: *App, c: Cmd) anyerror!void {
         .run_again => return runner.again(a),
         .run_stop => return if (a.run.job != null) runner.stop(a) else a.say(false, "Nothing is running", .{}),
         .terminal => return terminal.toggle(a),
+        .terminal_new => return terminal.new(a),
+        .terminal_close => return terminal.closeFront(a),
+        .terminal_right => return terminal.split(a, .right),
+        .terminal_down => return terminal.split(a, .down),
+        .terminal_left => return terminal.split(a, .left),
+        .terminal_up => return terminal.split(a, .up),
+        .dock_left => return terminal.move(a, .left),
+        .dock_bottom => return terminal.move(a, .bottom),
+        .dock_right => return terminal.move(a, .right),
+        .fill => {
+            if (a.focus == .terminal) return terminal.full(a);
+            a.focus = .code;
+            a.filled = if (a.filled == .view) .none else .view;
+            return;
+        },
+        .terminal_settings => return @import("../settings/panel.zig").open(a, .terminal),
         .run_panel => {
             if (a.run.open) a.run.open = false else runner.show(a);
             return;
@@ -324,7 +352,9 @@ pub fn command(a: *App, c: Cmd) anyerror!void {
             return a.showDoc(blank);
         },
         .sidebar => {
-            a.set.side_open = !a.set.side_open;
+            // A view that fills the window hides it as well.
+            a.set.side_open = a.filled == .view or !a.set.side_open;
+            if (a.filled == .view) a.filled = .none;
             if (a.focus == .tree) a.focus = .code;
             return;
         },

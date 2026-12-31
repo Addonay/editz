@@ -78,7 +78,7 @@ pub fn closeGrid(a: *App) void {
 
 pub fn flushGrid(a: *App) !void {
     const g = &a.p.grid;
-    const rows: usize = if (g.open and (a.p.slot == 0 or a.doc() != null)) @intCast(g.rows) else 0;
+    const rows: usize = if (g.open and (a.p.slot >= @import("panes.zig").shells or a.doc() != null)) @intCast(g.rows) else 0;
     if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y) {
         for (g.shown.items, 0..) |id, y| if (id != 0) try a.t.unplace(id, @intCast(y + 1));
         g.shown.clearRetainingCapacity();
@@ -136,8 +136,8 @@ pub fn paintStrip(a: *App, cells: []const term.Cell) !void {
     const g = &a.p.grid;
     const m = a.p.text;
     try g.paint.reset(@intFromFloat(@as(f32, @floatFromInt(cells.len)) * m.cw + m.cw / 2), @intFromFloat(m.ch));
-    const face = a.g.faces.getPtr(.code);
-    const slanted = a.g.faces.getPtr(.italic);
+    const face = a.g.faces.getPtr(g.faces[0]);
+    const slanted = a.g.faces.getPtr(g.faces[1]);
     const line = face.baseline(g.size, m.ch);
     const thick = @max(@round(g.size / 14), 1);
     a.paintRuns(cells, face, slanted, line);

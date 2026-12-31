@@ -97,6 +97,26 @@ pub const Settings = struct {
     scrollbar: bool = true,
     status: bool = true,
 
+    terminal_folder: enum { project, file, home } = .project,
+    terminal_venv: bool = true,
+    terminal_greeting: bool = false,
+    terminal_font_size: i32 = 0,
+    terminal_font_weight: i32 = 0,
+    terminal_line_height: enum { comfortable, standard, custom } = .standard,
+    terminal_line_height_custom: i32 = 130,
+    terminal_cursor: enum { bar, block, underline, hollow } = .bar,
+    terminal_blinking: enum { off, terminal, on } = .terminal,
+    terminal_alternate_scroll: bool = true,
+    terminal_copy_on_select: bool = false,
+    terminal_keep_selection: bool = true,
+    terminal_dock: enum { left, bottom, right } = .bottom,
+    terminal_width: i32 = 640,
+    terminal_height: i32 = 320,
+    terminal_open: bool = false,
+    terminal_button: bool = true,
+    terminal_history: i32 = 10_000,
+    terminal_scrollbar: bool = true,
+
     /// The height of a line of code, compared to the font size.
     pub fn lineHeight(s: *const Settings) f32 {
         return switch (s.line_height) {
@@ -108,7 +128,7 @@ pub const Settings = struct {
 };
 
 /// In the order of Zed.
-pub const Page = enum { general, appearance, keymap, editor, languages, files, window, panels, git, ai };
+pub const Page = enum { general, appearance, keymap, editor, languages, files, window, panels, terminal, git, ai };
 
 pub fn pageTitle(p: Page) []const u8 {
     return switch (p) {
@@ -121,6 +141,7 @@ pub fn pageTitle(p: Page) []const u8 {
         .files => "Search & Files",
         .window => "Window & Layout",
         .panels => "Panels",
+        .terminal => "Terminal",
         .ai => "AI",
     };
 }
@@ -168,15 +189,23 @@ pub const sections = [_]Section{
     .{ .page = .window, .title = "Tab Bar" },
     .{ .page = .window, .title = "Status Bar" },
     .{ .page = .panels, .title = "Project Panel" },
+    .{ .page = .terminal, .title = "Environment", .texts = &.{.terminal_shell}, .files = &.{.terminal_env} },
+    .{ .page = .terminal, .title = "Font", .texts = &.{.terminal_font} },
+    .{ .page = .terminal, .title = "Display Settings" },
+    .{ .page = .terminal, .title = "Behavior Settings" },
+    .{ .page = .terminal, .title = "Layout Settings" },
+    .{ .page = .terminal, .title = "Advanced Settings" },
+    .{ .page = .terminal, .title = "Scrollbar" },
     .{ .page = .ai, .title = "Edit Predictions", .files = &.{ .prediction_disabled_globs, .edit_predictions_disabled_in } },
 };
 
 /// Settings that are only written in the file.
-pub const File = enum { formatter, languages, prediction_disabled_globs, edit_predictions_disabled_in };
+pub const File = enum { formatter, languages, prediction_disabled_globs, edit_predictions_disabled_in, terminal_env };
 pub fn fileTitle(f: File) [2][]const u8 {
     return switch (f) {
         .formatter => .{ "Formatter", "What formats files: the language server, Prettier, a program of your own, or several in turn." },
         .languages => .{ "Languages", "Formatters, indentation and saving for one language, in place of what is set for all." },
+        .terminal_env => .{ "Environment Variables", "Names and values that new terminals get, such as \"EDITOR\": \"vim\"." },
         .prediction_disabled_globs => .{ "Disabled Globs", "Files that no predictions are asked for, such as **/.env*." },
         .edit_predictions_disabled_in => .{ "Disabled in Scopes", "Parts of the code without predictions, such as string or comment." },
     };
@@ -186,6 +215,8 @@ pub fn textTitle(t: Text) [2][]const u8 {
     return switch (t) {
         .ui_font => .{ "Font Family", "The font for everything but code: the sidebar, tabs, menus and pop-ups." },
         .code_font => .{ "Font Family", "The font for code in the editor." },
+        .terminal_font => .{ "Font Family", "The font for terminals, if not that of code." },
+        .terminal_shell => .{ "Shell", "What new terminals run. Any other program can be named in the settings file." },
         .icon_theme => .{ "Icon Theme", "The set of icons for files and directories, from Zed's icon themes." },
         .theme => .{ "Theme Name", "The name of your selected theme." },
         .light_theme => .{ "Light Theme", "The theme to use when mode is set to light, or when mode is set to system and it is in light mode." },
@@ -326,6 +357,26 @@ pub const infos = [_]Info{
     .{ .field = "update_imports", .page = .panels, .section = "Project Panel", .title = "Update Imports", .about = "When a file is renamed or moved in the sidebar." },
     .{ .field = "side_card", .page = .panels, .section = "Project Panel", .title = "Sidebar as a Card", .about = "Rounded and in a colour of its own; otherwise only a line sets it apart." },
     .{ .field = "hidden", .page = .panels, .section = "Project Panel", .title = "Hidden Files", .about = "List names that start with a dot." },
+
+    .{ .field = "terminal_folder", .page = .terminal, .section = "Environment", .title = "Working Directory", .about = "Where a new terminal starts.", .labels = &.{ "Project", "Current File", "Home" } },
+    .{ .field = "terminal_venv", .page = .terminal, .section = "Environment", .title = "Detect Virtual Environment", .about = "Activate the Python environment in .venv, venv, .env or env, by running its script." },
+    .{ .field = "terminal_greeting", .page = .terminal, .section = "Environment", .title = "Fish Greeting", .about = "The welcome that fish prints when it starts." },
+    .{ .field = "terminal_font_size", .page = .terminal, .section = "Font", .title = "Font Size", .about = "Automatic is the size of code.", .max = 72, .zero = "Auto" },
+    .{ .field = "terminal_font_weight", .page = .terminal, .section = "Font", .title = "Font Weight", .about = "From 100 for thin to 900 for black; Automatic is that of code.", .max = 900, .step = 100, .zero = "Auto" },
+    .{ .field = "terminal_line_height", .page = .terminal, .section = "Display Settings", .title = "Line Height", .about = "1.618, 1.3, or your own number. Boxes and lines fit best at 1.3.", .labels = &.{ "Comfortable", "Standard", "Custom" } },
+    .{ .field = "terminal_line_height_custom", .page = .terminal, .section = "Display Settings", .title = "Custom Line Height", .about = "Times the font size, at least 1.0.", .min = 100, .max = 300, .step = 10, .scale = 100, .needs = "terminal_line_height", .value = 2 },
+    .{ .field = "terminal_cursor", .page = .terminal, .section = "Display Settings", .title = "Cursor Shape", .about = "Programs such as Vim can still choose their own.", .labels = &.{ "Bar", "Block", "Underline", "Hollow" } },
+    .{ .field = "terminal_blinking", .page = .terminal, .section = "Display Settings", .title = "Cursor Blinking", .about = "Never, when a program asks for it, or always.", .labels = &.{ "Off", "Terminal Controlled", "On" } },
+    .{ .field = "terminal_alternate_scroll", .page = .terminal, .section = "Display Settings", .title = "Alternate Scroll", .about = "The wheel sends arrow keys to programs such as less. For new terminals." },
+    .{ .field = "terminal_copy_on_select", .page = .terminal, .section = "Behavior Settings", .title = "Copy on Select", .about = "Selected text goes to the clipboard at once." },
+    .{ .field = "terminal_keep_selection", .page = .terminal, .section = "Behavior Settings", .title = "Keep Selection on Copy", .about = "Text stays selected after it was copied." },
+    .{ .field = "terminal_dock", .page = .terminal, .section = "Layout Settings", .title = "Dock", .about = "Where the terminal is. A right click on its button in the status bar changes it too.", .labels = &.{ "Left", "Bottom", "Right" } },
+    .{ .field = "terminal_width", .page = .terminal, .section = "Layout Settings", .title = "Default Width", .about = "On the left or right. Or drag its edge.", .min = 160, .max = 4000, .step = 20, .unit = " px" },
+    .{ .field = "terminal_height", .page = .terminal, .section = "Layout Settings", .title = "Default Height", .about = "At the bottom. Or drag its top edge.", .min = 60, .max = 2000, .step = 20, .unit = " px" },
+    .{ .field = "terminal_open", .page = .terminal, .section = "Layout Settings", .title = "Open at Start", .about = "Show the terminal in every new window." },
+    .{ .field = "terminal_button", .page = .terminal, .section = "Layout Settings", .title = "Terminal Button", .about = "In the status bar." },
+    .{ .field = "terminal_history", .page = .terminal, .section = "Advanced Settings", .title = "Max Scroll History Lines", .about = "What new terminals keep to scroll back to; 0 keeps nothing.", .max = 100_000, .step = 1000 },
+    .{ .field = "terminal_scrollbar", .page = .terminal, .section = "Scrollbar", .title = "Show Scrollbar", .about = "When there is something to scroll back to." },
 };
 
 const S = @typeInfo(Settings).@"struct";
@@ -425,7 +476,7 @@ pub fn parseBind(s: []const u8) ?Bind {
 // ---- file ------------------------------------------------------------------
 
 /// Settings that are names.
-pub const Text = enum { ui_font, code_font, icon_theme, theme, light_theme, dark_theme };
+pub const Text = enum { ui_font, code_font, icon_theme, theme, light_theme, dark_theme, terminal_shell, terminal_font };
 
 /// One thing that is done to format a file.
 pub const Step = union(enum) {
@@ -467,6 +518,8 @@ pub const Store = struct {
     prediction_scopes: []const []const u8 = &.{},
     prediction_languages: std.StringHashMapUnmanaged(bool) = .empty,
     prediction_revision: usize = 0,
+    /// Names and values for the programs in terminals.
+    terminal_env: []const [2][]const u8 = &.{},
     /// Empty means the default.
     texts: std.EnumArray(Text, []const u8) = .initFill(""),
     /// What applies when the file says nothing.
@@ -554,6 +607,21 @@ pub const Store = struct {
             };
             dst.* = list.items;
         }
+        var vars: std.ArrayList([2][]const u8) = .empty;
+        if (o.get("terminal_env")) |v| if (v == .object) {
+            var it = v.object.iterator();
+            while (it.next()) |e| {
+                const name = e.key_ptr.*;
+                if (name.len == 0 or std.mem.findAny(u8, name, "=\x00") != null) continue;
+                const value = switch (e.value_ptr.*) {
+                    .string => |x| try a.dupe(u8, x),
+                    .integer => |x| try std.fmt.allocPrint(a, "{d}", .{x}),
+                    else => continue,
+                };
+                if (std.mem.findScalar(u8, value, 0) == null) try vars.append(a, .{ try a.dupe(u8, name), value });
+            }
+        };
+        s.terminal_env = vars.items;
         s.theme = theme.default_name;
         for (std.enums.values(Text)) |t| if (t != .theme) s.texts.set(t, if (o.get(@tagName(t))) |v| (if (v == .string) try a.dupe(u8, v.string) else "") else "");
         for (infos) |i| if (o.get(i.field)) |v| switch (v) {
@@ -620,6 +688,15 @@ pub const Store = struct {
         if (s.prediction_scopes.len != 0) {
             try j.objectField("edit_predictions_disabled_in");
             try j.write(s.prediction_scopes);
+        }
+        if (s.terminal_env.len != 0) {
+            try j.objectField("terminal_env");
+            try j.beginObject();
+            for (s.terminal_env) |x| {
+                try j.objectField(x[0]);
+                try j.write(x[1]);
+            }
+            try j.endObject();
         }
         const plain = s.base;
         inline for (S.field_names, S.field_types) |n, T| if (@field(set, n) != @field(plain, n)) {
@@ -929,6 +1006,7 @@ test "Zeta needs opt-in and its language, path and scope rules survive a round t
     try s.read(
         \\{"edit_prediction_provider":"zed","prediction_mode":"subtle","prediction_debounce":250,
         \\"prediction_disabled_globs":["test/**"],"edit_predictions_disabled_in":["string"],
+        \\"terminal_env":{"EDITOR":"vim","LEVEL":3,"A=B":"no"},
         \\"prediction_languages":{"Zig":false,"Rust":true},"show_edit_predictions":false}
     , &set);
     var out: Io.Writer.Allocating = .init(t.allocator);
@@ -945,4 +1023,6 @@ test "Zeta needs opt-in and its language, path and scope rules survive a round t
     try t.expect(again.prediction_languages.get("Rust").?);
     try t.expectEqualStrings("test/**", again.prediction_globs[0]);
     try t.expectEqualStrings("string", again.prediction_scopes[0]);
+    try t.expectEqual(2, again.terminal_env.len);
+    try t.expectEqualStrings("3", again.terminal_env[1][1]);
 }

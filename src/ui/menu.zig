@@ -1,5 +1,6 @@
 //! Menus that open under the mouse, and what they can do to files.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const Io = std.Io;
 const ui = @import("ui.zig");
 const canvas = @import("../screen/canvas.zig");
@@ -124,6 +125,38 @@ const for_table = [_]Item{
     .{ .do = .{ .cmd = .changes }, .title = "Show changes" },
 };
 
+const for_terminal = [_]Item{
+    .{ .do = .{ .cmd = .terminal_new }, .title = "New terminal" },
+    .{ .do = .{ .cmd = .terminal_right }, .title = "Split right" },
+    .{ .do = .{ .cmd = .terminal_down }, .title = "Split down" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .copy }, .title = "Copy" },
+    .{ .do = .{ .cmd = .paste }, .title = "Paste" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .terminal_close }, .title = "Close" },
+    .{ .do = .{ .cmd = .terminal_settings }, .title = "Settings" },
+};
+const for_split = [_]Item{
+    .{ .do = .{ .cmd = .terminal_right }, .title = "Split right" },
+    .{ .do = .{ .cmd = .terminal_left }, .title = "Split left" },
+    .{ .do = .{ .cmd = .terminal_up }, .title = "Split up" },
+    .{ .do = .{ .cmd = .terminal_down }, .title = "Split down" },
+};
+const for_dock = [_]Item{
+    .{ .do = .{ .cmd = .dock_left }, .title = "Dock left" },
+    .{ .do = .{ .cmd = .dock_bottom }, .title = "Dock at the bottom" },
+    .{ .do = .{ .cmd = .dock_right }, .title = "Dock right" },
+    .{ .do = .line },
+    .{ .do = .{ .cmd = .terminal_settings }, .title = "Settings" },
+};
+pub fn splits(a: *App) void {
+    a.menu.items = &for_split;
+    a.menu.at = null;
+    a.menu.x = a.mouse.x;
+    a.menu.y = a.mouse.y;
+    a.hover = null;
+}
+
 pub const State = struct {
     items: []const Item = &.{},
     at: ?usize = null,
@@ -139,7 +172,7 @@ pub const State = struct {
 };
 
 /// Open the menu for what is under the mouse. False when there is none.
-pub fn open(a: *App, act: ui.Act) !bool {
+pub fn open(a: *App, act: ui.Act, mods: term.Mods) !bool {
     const m = &a.menu;
     var path: []const u8 = "";
     m.dir = false;
@@ -188,6 +221,12 @@ pub fn open(a: *App, act: ui.Act) !bool {
             try @import("../preview/table.zig").click(a, x, 1);
             break :blk &for_table;
         },
+        .terminal => |x| blk: {
+            if (x.do != .screen and x.do != .tab or terminal.takes(a, x.on, mods) and x.do == .screen) return false;
+            terminal.aim(a, x);
+            break :blk &for_terminal;
+        },
+        .cmd => |c| if (c == .terminal) &for_dock else return false,
         else => return false,
     };
     try aim(a, path);
@@ -413,6 +452,16 @@ fn enabled(a: *App, do: Do) bool {
     };
 }
 
+/// Ctrl+C and Ctrl+V are for the programs in a terminal.
+fn hint(a: *App, c: ui.Cmd) []const u8 {
+    if (a.menu.items.ptr == &for_terminal) switch (c) {
+        .copy => return "Ctrl+Shift+C",
+        .paste => return "Ctrl+Shift+V",
+        else => {},
+    };
+    return a.keyName(c);
+}
+
 pub fn draw(a: *App) void {
     const m = &a.menu;
     if (!m.isOpen()) return;
@@ -430,7 +479,7 @@ pub fn draw(a: *App) void {
     var keys: i32 = 0;
     for (items) |it| {
         name = @max(name, term.width(it.title));
-        if (it.do == .cmd) keys = @max(keys, term.width(a.keyName(it.do.cmd)));
+        if (it.do == .cmd) keys = @max(keys, term.width(hint(a, it.do.cmd)));
     }
     if (a.g.ready(a)) {
         const u = window.unit(a);
@@ -441,7 +490,7 @@ pub fn draw(a: *App) void {
         var h: f32 = 10 * u;
         for (items) |it| {
             h += if (it.do == .line) gap else rh;
-            const kw = if (it.do == .cmd) a.g.width(.ui, size * 0.9, a.keyName(it.do.cmd)) + 24 * u else 0;
+            const kw = if (it.do == .cmd) a.g.width(.ui, size * 0.9, hint(a, it.do.cmd)) + 24 * u else 0;
             w = @max(w, a.g.width(.ui, size, it.title) + kw);
         }
         w = @round(@max(w + 40 * u, 190 * u));
@@ -469,7 +518,7 @@ pub fn draw(a: *App) void {
             if (m.at == i and on) a.g.shape(r, 4 * u, f.pop.mix(f.fg, 0.12));
             const ink = if (!on) f.faint else if (it.do == .trash and m.at == i) f.failure else f.fg;
             _ = a.g.text(a, .ui, size, .{ .x = r.x + 10 * u, .y = r.y, .w = r.w - 20 * u, .h = r.h }, .left, ink, it.title);
-            if (it.do == .cmd) _ = a.g.text(a, .ui, size * 0.9, .{ .x = r.x + 10 * u, .y = r.y, .w = r.w - 20 * u, .h = r.h }, .right, f.faint, a.keyName(it.do.cmd));
+            if (it.do == .cmd) _ = a.g.text(a, .ui, size * 0.9, .{ .x = r.x + 10 * u, .y = r.y, .w = r.w - 20 * u, .h = r.h }, .right, f.faint, hint(a, it.do.cmd));
             a.g.hit(r, .{ .menu = if (on) .{ .item = i } else .nothing });
             y += rh;
         }
@@ -500,7 +549,7 @@ pub fn draw(a: *App) void {
         if (m.at == i and on) a.shape(.pop, a.px(r), @splat(3 * a.u()), f.pop.mix(f.fg, 0.12));
         _ = a.put(r.x + 1, r.y, name, if (on) f.fg else f.faint, it.title);
         if (it.do == .cmd) {
-            const s = a.keyName(it.do.cmd);
+            const s = hint(a, it.do.cmd);
             _ = a.put(r.x + r.w - 1 - term.width(s), r.y, keys, f.faint, s);
         }
         a.hit(r, .{ .menu = if (on) .{ .item = i } else .nothing });

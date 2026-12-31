@@ -87,6 +87,8 @@ pub const Grid = struct {
     cols: i32 = 0,
     rows: i32 = 0,
     size: f32 = 0,
+    /// What it is written in, upright and slanted.
+    faces: [2]gui.FaceName = .{ .code, .italic },
     cells: std.ArrayList(term.Cell) = .empty,
     /// Pictures by what is in them.
     strips: std.AutoHashMapUnmanaged(u64, Strip) = .empty,
@@ -218,6 +220,8 @@ pub const App = struct {
     home: home.State = .{},
     run: runner.State,
     shell: terminal.State = .{},
+    /// What has the whole window to itself.
+    filled: enum { none, view, terminal } = .none,
     /// A jump that waits for the scan to get there.
     want: enum { none, first, next, prev } = .none,
     scan: []u8,
@@ -272,7 +276,7 @@ pub const App = struct {
 
     hits: std.ArrayList(Hit) = .empty,
     hover: ?Act = null,
-    drag: enum { none, select, words, lines, edge, side, map, bar, slider, divider, carry, run_edge, run_text, terminal, block, page } = .none,
+    drag: enum { none, select, words, lines, edge, side, map, bar, slider, divider, carry, run_edge, run_text, terminal, terminal_edge, block, page } = .none,
     drag_from: Sel = .at(0),
     /// The row and the column where a block begins.
     block_from: struct { pos: usize = 0, x: isize = 0 } = .{},
@@ -527,6 +531,7 @@ pub const App = struct {
         const began = a.t.now();
         var first = true;
         _ = try @import("../zeta/zeta.zig").tick(a);
+        a.shell.open = a.set.terminal_open;
         while (!a.quit) {
             try a.nameWindow();
             try a.draw();
@@ -543,7 +548,7 @@ pub const App = struct {
             };
             if (a.store.unsaved(a.set)) wait = @min(wait, 200);
             wait = @min(wait, @min(notebook.patience(a), @min(intel.patience(a), @min(runner.patience(a), terminal.patience(a), @min(moving.patience(a), changes.patience(a))))));
-            const blinks = a.set.blink and a.changes.focused and (home.blinks(a) or (a.p.grid.shown.items.len > 0 and a.focus == .code));
+            const blinks = a.shell.open and a.shell.blinks or a.set.blink and a.changes.focused and (home.blinks(a) or (a.p.grid.shown.items.len > 0 and a.focus == .code));
             if (blinks) wait = @min(wait, @as(i32, @intCast(530 - @mod(now - a.last_input, 530))) + 1);
             if (a.glide.left != 0) wait = 0;
             if (a.finder.scanning() or marks.busy(a) or view.behind(a) or (a.home.shown and a.home.wants_fonts)) wait = 0;

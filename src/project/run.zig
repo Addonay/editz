@@ -383,8 +383,6 @@ const Row = struct { lo: usize, hi: usize, y: i32 };
 
 pub const State = struct {
     open: bool = false,
-    /// Rows; 0 is a third of the window.
-    tall: i32 = 0,
     out: Output,
     job: ?*Job = null,
     /// What runs, for running it again.
@@ -786,7 +784,10 @@ pub fn dragText(a: *App) void {
 pub fn dragEdge(a: *App) void {
     const s = &a.run;
     const y: i32 = @intFromFloat(@round(a.mouse.y / a.t.ch));
-    s.tall = std.math.clamp(s.box.y + s.box.h - y, 3, @max(@as(i32, @intCast(a.t.rows)) - 8, 3));
+    const rows = std.math.clamp(s.box.y + s.box.h - y, 3, @max(@as(i32, @intCast(a.t.rows)) - 8, 3));
+    if (rows == s.box.h) return;
+    if (a.filled == .terminal) a.filled = .none;
+    a.set.terminal_height = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(rows)) * a.t.ch / a.t.scale), 60, 2000));
 }
 /// Copy what is marked. False when nothing is.
 pub fn copy(a: *App) !bool {
@@ -853,12 +854,15 @@ fn end(s: *const State, w: i32, h: i32) [2]usize {
 
 /// There is one panel at the bottom, for this or for the terminal.
 pub fn show(a: *App) void {
-    terminal.hide(a);
+    if (a.set.terminal_dock == .bottom) terminal.hide(a);
+    if (a.filled == .view) a.filled = .none;
     a.run.open = true;
 }
-pub fn height(a: *const App, room: i32) i32 {
-    if (!a.run.open and !a.shell.open or room < 10) return 0;
-    return std.math.clamp(if (a.run.tall > 0) a.run.tall else @divFloor(room, 3), 3, room - 6);
+pub fn height(a: *const App, room: i32, shell: bool) i32 {
+    if (!a.run.open and !shell or room < 10) return 0;
+    // The tabs of files stay, as the window's own buttons are beside them.
+    if (shell and a.filled == .terminal) return room - 1;
+    return std.math.clamp(@as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(a.set.terminal_height)) * a.t.scale / a.t.ch))), 3, room - 6);
 }
 
 fn tint(a: *const App, l: Look) Color {

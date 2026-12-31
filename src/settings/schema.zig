@@ -115,13 +115,15 @@ const root: Node = .{ .keys = &blk: {
         .{ .name = "formatter", .about = "What formats files: one thing, or a list of them that are done in turn.", .node = &formatter },
         .{ .name = "keys", .about = "Your own keys for a command, such as `[\"Ctrl+Shift+D\"]`.", .node = &keys },
         .{ .name = "theme_colors", .about = "Colours that you changed in a theme.", .node = &theme_colors },
+        .{ .name = "terminal_env", .about = "Environment variables for new terminals, such as `{\"EDITOR\": \"vim\"}`.", .node = &.{} },
         .{ .name = "prediction_languages", .about = "Languages with or without automatic predictions.", .node = &by_language },
         .{ .name = "prediction_disabled_globs", .about = "Files that no predictions are asked for, such as `**/.env*`.", .node = &texts },
         .{ .name = "edit_predictions_disabled_in", .about = "Parts of the code without predictions.", .node = &scopes },
     };
     for (std.enums.values(settings.Text)) |t| more = more ++ &[_]Key{.{ .name = @tagName(t), .about = settings.textTitle(t)[0] ++ ". " ++ settings.textTitle(t)[1], .node = switch (t) {
-        .ui_font, .code_font => &font,
+        .ui_font, .code_font, .terminal_font => &font,
         .icon_theme => &icon_theme,
+        .terminal_shell => &text,
         else => &theme_name,
     } }};
     break :blk (kept ++ more[0..more.len].*);

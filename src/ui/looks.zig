@@ -98,7 +98,7 @@ pub fn apply(a: *App) !void {
     }
     a.finder.case = s.search_case;
     if (before != null and before.?.ligatures != s.ligatures) a.g.setLigatures(s.ligatures);
-    if (before != null and a.g.state != .unread and (before.?.ui_weight != s.ui_weight or before.?.code_weight != s.code_weight)) a.g.loadFonts(a);
+    if (before != null and a.g.state != .unread and (before.?.ui_weight != s.ui_weight or before.?.code_weight != s.code_weight or before.?.terminal_font_weight != s.terminal_font_weight)) a.g.loadFonts(a);
     if (before != null and before.?.search_case != s.search_case and a.p.find_open) try a.research(false);
     try a.t.setCursor(@as(u8, switch (s.cursor) {
         .block => 1,

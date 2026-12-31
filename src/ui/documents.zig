@@ -122,6 +122,7 @@ pub fn wake(a: *App, d: *Doc) !void {
 
 pub fn show(a: *App, i: usize) !void {
     a.home.shown = false;
+    if (a.filled == .terminal) a.filled = .none;
     a.p.front = i;
     a.focus = .code;
     const d = a.file().?;

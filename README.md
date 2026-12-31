@@ -4,7 +4,7 @@
 <p align="center">A code editor in a window of its own, with the looks of the terminal's Editz.</p>
 
 <p align="center">
-  <img alt="version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-blue">
+  <img alt="version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-blue">
   <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
 </p>
@@ -64,11 +64,25 @@ itself.
 ## Terminal
 
 `Ctrl+J`, or the button at the bottom right, shows a shell below the code and hides it again; it
-goes on while it is hidden, and starts in the project's folder. The screen is kept by
-[libghostty](https://github.com/ghostty-org/ghostty). Keys go to the shell, but for `Ctrl+J`,
-`Ctrl+Q`, the ones that change the size of text, and those with Ctrl+Shift: `Ctrl+Shift+C` and
-`Ctrl+Shift+V` copy and paste. `Shift+PageUp` and the wheel scroll back. Where a program uses the
-mouse, hold Shift to mark text.
+goes on while it is hidden. The screen is kept by
+[libghostty](https://github.com/ghostty-org/ghostty). `+` or `Ctrl+Shift+T` opens another tab
+(`` Ctrl+Shift+` `` does so from the code), `Ctrl+PageUp` and `Ctrl+PageDown` go through them, and
+`Ctrl+Shift+W` or a middle click closes one. `Ctrl+Shift+5`, or the button at the right of the tabs,
+splits the terminal; `Ctrl+Alt` and an arrow goes to the part on that side. A right click on the
+button in the status bar moves the panel to the left, the right or the bottom, and its edge can be
+dragged.
+
+Other keys go to the shell, but for `Ctrl+Q`, the ones that change the size of text, and those with
+Ctrl+Shift: `Ctrl+Shift+C` and `Ctrl+Shift+V` copy and paste. `Shift+PageUp` and the wheel scroll
+back. Where a program uses the mouse, hold Shift to mark text.
+
+`Shift+Escape` lets the terminal, or the file you are in, fill the window until you press it again.
+
+The shell, the folder it starts in, environment variables, fonts, the cursor, sizes, history and more
+are under *Terminal* in the settings; the command *Terminal settings* goes there. The greeting of
+fish is off unless you turn it on. If the folder or the project has a Python environment in `.venv`,
+`venv`, `.env` or `env`, new terminals run its activation script; *Detect Virtual Environment* turns
+that off.
 
 ## The window
 

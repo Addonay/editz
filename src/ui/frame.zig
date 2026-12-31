@@ -73,7 +73,7 @@ pub fn draw(a: *App) !void {
             v.map = null;
             try a.drawMap();
         }
-        if (a.shell.pane) |p| {
+        for (a.shell.views.items) |p| {
             const was = a.look(p);
             defer _ = a.look(was);
             p.grid.open = false;
@@ -82,12 +82,25 @@ pub fn draw(a: *App) !void {
         try notebook.flush(a);
         return a.t.endFrame(null);
     }
-    const side: i32 = if (a.set.side_open and cols >= 50) @min(a.set.side_width, cols - 30) else 0;
+    // What is in the sidebar cannot be used while a view is over it.
+    if (a.filled == .view) switch (a.focus) {
+        .tree, .name, .git, .message, .terminal => a.filled = .none,
+        else => {},
+    };
+    const alone = a.filled == .view;
+    const side: i32 = if (!alone and a.set.side_open and cols >= 50) @min(a.set.side_width, cols - 30) else 0;
     const bottom: i32 = @intFromBool(a.set.status);
     const main: Box = .{ .x = if (a.set.side_right) 0 else side, .y = 0, .w = cols - side, .h = rows - bottom };
     if (side > 0) a.drawSide(.{ .x = if (a.set.side_right) cols - side else 0, .y = 0, .w = side, .h = rows - bottom });
-    const lower = runner.height(a, main.h);
-    panes.arrange(a.top, .{ .x = main.x, .y = main.y, .w = main.w, .h = main.h - lower });
+    const beside = if (alone) null else terminal.beside(a, main);
+    var rest = main;
+    if (beside) |b| {
+        rest.w -= b.w;
+        if (b.x == main.x) rest.x += b.w;
+    }
+    const lower = if (alone) 0 else runner.height(a, main.h, a.shell.open and beside == null);
+    panes.arrange(a.top, .{ .x = rest.x, .y = rest.y, .w = rest.w, .h = if (alone) 0 else rest.h - lower });
+    if (alone) a.p.box = main;
     defer if (lower == 0) a.run.rows.clearRetainingCapacity();
     a.pics.dark = a.th.dark;
     view.together(a);
@@ -108,11 +121,12 @@ pub fn draw(a: *App) !void {
     a.changes.blame_at = null;
     try a.drawView();
     if (a.cursor == null) a.cursor = field_at;
-    panes.drawEdges(a, a.top);
-    if (a.shell.pane) |p| p.grid.open = false;
+    if (!alone and lower < main.h - 1) panes.drawEdges(a, a.top);
+    for (a.shell.views.items) |p| p.grid.open = false;
+    if (beside) |b| terminal.draw(a, b);
     if (lower > 0) {
-        const at: Box = .{ .x = main.x, .y = main.y + main.h - lower, .w = main.w, .h = lower };
-        if (a.shell.open) terminal.draw(a, at) else runner.draw(a, at);
+        const at: Box = .{ .x = rest.x, .y = rest.y + rest.h - lower, .w = rest.w, .h = lower };
+        if (a.shell.open and beside == null) terminal.draw(a, at) else runner.draw(a, at);
     }
     try a.drawRest(main, cols, rows);
 }
@@ -122,6 +136,12 @@ pub fn drawView(a: *App) !void {
     a.drawing = a.p;
     defer a.drawing = null;
     const all = a.p.box;
+    if (all.h <= 0) { // the terminal is over it
+        a.p.map = null;
+        a.p.grid.open = false;
+        a.p.picture_now = null;
+        return;
+    }
     // The first row of the window is always there, for its buttons.
     const top: i32 = @intFromBool(a.set.tabs or all.y == 0);
     var strip: Box = .{ .x = all.x, .y = all.y, .w = all.w, .h = 1 };
@@ -204,7 +224,7 @@ pub fn drawRest(a: *App, main: Box, cols: i32, rows: i32) !void {
         defer _ = a.look(here);
         try a.flushGrid();
     }
-    if (a.shell.pane) |p| {
+    for (a.shell.views.items) |p| {
         _ = a.look(p);
         defer _ = a.look(here);
         try a.flushGrid();
@@ -347,8 +367,10 @@ pub fn drawStatus(a: *App, b: Box) void {
     var left = b.x;
     const used = a.drawPanels(b);
     if (a.set.side_right) right -= used else left += used;
-    a.symButton(.under, right - 2, b.y, .terminal, a.shell.open, .{ .cmd = .terminal }, ">_");
-    right -= 4;
+    if (a.set.terminal_button) {
+        a.symButton(.under, right - 2, b.y, .terminal, a.shell.open and a.filled != .view, .{ .cmd = .terminal }, ">_");
+        right -= 4;
+    }
     right -= @import("../zeta/view.zig").status(a, right - 2, b.y);
     left += changes.drawBranch(a, left, b.y);
     left += runner.drawChip(a, left, b.y);

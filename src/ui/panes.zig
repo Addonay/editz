@@ -108,10 +108,24 @@ fn freeAxis(gpa: Allocator, x: *Axis) void {
     gpa.destroy(x);
 }
 
+/// Panes of terminals have numbers from here on. They are in a tree of their
+/// own, which works the same.
+pub const shells = 1000;
+const Tree = struct { top: *Node, views: *std.ArrayList(*Pane) };
+fn treeOf(a: *App, slot: u32) Tree {
+    return if (slot >= shells) .{ .top = &a.shell.top.?, .views = &a.shell.views } else .{ .top = &a.top, .views = &a.views };
+}
+fn slotIn(n: Node) u32 {
+    return switch (n) {
+        .pane => |p| p.slot,
+        .axis => |x| slotIn(x.parts.items[0]),
+    };
+}
+
 /// List the panes again, after a change.
-fn relist(a: *App) void {
-    a.views.clearRetainingCapacity();
-    collect(a.top, &a.views);
+fn relist(t: Tree) void {
+    t.views.clearRetainingCapacity();
+    collect(t.top.*, t.views);
 }
 /// There is always room: it is made before a pane is.
 fn collect(n: Node, out: *std.ArrayList(*Pane)) void {
@@ -155,7 +169,7 @@ fn placeIn(x: *const Axis, n: Node) usize {
 }
 /// Put `new` where `old` was.
 fn swap(a: *App, up: ?*Axis, old: Node, new: Node) void {
-    if (up) |x| x.parts.items[placeIn(x, old)] = new else a.top = new;
+    if (up) |x| x.parts.items[placeIn(x, old)] = new else treeOf(a, slotIn(new)).top.* = new;
     setUp(new, up);
 }
 
@@ -163,10 +177,11 @@ const most = 20;
 
 /// A new pane beside another one; null when there are enough.
 pub fn split(a: *App, at: *Pane, side: Side) !?*Pane {
-    var slot: u32 = 1;
-    const list = a.views.items;
+    const t = treeOf(a, at.slot);
+    var slot: u32 = if (at.slot >= shells) shells else 1;
+    const list = t.views.items;
     if (list.len >= most) return null;
-    try a.views.ensureUnusedCapacity(a.gpa, 1);
+    try t.views.ensureUnusedCapacity(a.gpa, 1);
     while (for (list) |p| {
         if (p.slot == slot) break true;
     } else false) slot += 1;
@@ -190,13 +205,14 @@ pub fn split(a: *App, at: *Pane, side: Side) !?*Pane {
     p.up = axis;
     // Everything in the row is the same size again.
     @memset(axis.flex.items, 1);
-    relist(a);
+    relist(t);
     return p;
 }
 
 /// Take an empty pane out. The last one stays.
 pub fn remove(a: *App, p: *Pane) void {
     const x = p.up orelse return;
+    const t = treeOf(a, p.slot);
     // What it has on the screen goes with the next frame.
     var it = p.grid.strips.valueIterator();
     while (it.next()) |s| a.dead.append(a.gpa, s.id) catch {};
@@ -220,7 +236,7 @@ pub fn remove(a: *App, p: *Pane) void {
         a.hover = null;
     }
     destroy(a.gpa, p);
-    defer relist(a);
+    defer relist(t);
     if (x.parts.items.len > 1) return;
     const only = x.parts.items[0];
     const up = x.up;
@@ -279,6 +295,10 @@ fn axisOf(n: Node, id: u32) ?*Axis {
     return null;
 }
 
+fn axisFor(a: *const App, id: u32) ?*Axis {
+    return axisOf(a.top, id) orelse axisOf(a.shell.top orelse return null, id);
+}
+
 /// The thin lines between panes, which can be dragged.
 pub fn drawEdges(a: *App, n: Node) void {
     if (n != .axis) return;
@@ -307,7 +327,7 @@ pub fn drawEdges(a: *App, n: Node) void {
 }
 
 pub fn pullEdge(a: *App) void {
-    const x = axisOf(a.top, a.divider.axis) orelse return;
+    const x = axisFor(a, a.divider.axis) orelse return;
     const i = a.divider.i;
     if (i + 1 >= x.parts.items.len) return;
     const p = a.px(boxOf(x.parts.items[i]));
@@ -322,11 +342,11 @@ pub fn pullEdge(a: *App) void {
 }
 /// True when the parts are beside each other.
 pub fn lies(a: *App, e: Edge) bool {
-    return if (axisOf(a.top, e.axis)) |x| x.across else true;
+    return if (axisFor(a, e.axis)) |x| x.across else true;
 }
 /// Make the parts the same size again.
 pub fn even(a: *App, e: Edge) void {
-    if (axisOf(a.top, e.axis)) |x| @memset(x.flex.items, 1);
+    if (axisFor(a, e.axis)) |x| @memset(x.flex.items, 1);
 }
 
 /// The pane next to this one.
@@ -342,7 +362,7 @@ pub fn beside(a: *App, p: *Pane, side: Side) ?*Pane {
         .down => b.y + b.h,
         else => b.y + @divFloor(b.h, 2),
     };
-    for (a.views.items) |q| if (x >= q.box.x and x < q.box.x + q.box.w and y >= q.box.y and y < q.box.y + q.box.h) return q;
+    for (treeOf(a, p.slot).views.items) |q| if (x >= q.box.x and x < q.box.x + q.box.w and y >= q.box.y and y < q.box.y + q.box.h) return q;
     return null;
 }
 

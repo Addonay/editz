@@ -568,7 +568,8 @@ fn menu(l: *const Look, win: Rect) void {
     if (!plain) {
         const hint = switch (m.text) {
             .icon_theme => "Search icon theme…",
-            .ui_font, .code_font => "Search fonts…",
+            .ui_font, .code_font, .terminal_font => "Search fonts…",
+            .terminal_shell => "Search shells…",
             else => "Search theme…",
         };
         @import("../ui/search.zig").input(a, .ui, l.size, .{ .x = r.x + 10 * u, .y = r.y, .w = r.w - 20 * u, .h = head_h }, &p.menu_in, true, hint, l.fg);

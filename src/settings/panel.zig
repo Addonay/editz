@@ -430,6 +430,7 @@ fn openFile(a: *App, f: settings.File) !void {
         const first = switch (f) {
             .formatter => "\"auto\"",
             .languages => try std.fmt.allocPrint(al, "{{\n        \"{s}\": {{\n            \n        }}\n    }}", .{language}),
+            .terminal_env => "{}",
             else => "[]",
         };
         const new = try json.set(al, text, name, first);
@@ -446,11 +447,19 @@ fn openFile(a: *App, f: settings.File) !void {
     d.reveal = .center;
 }
 
-pub fn setText(a: *App, t: settings.Text, v: []const u8) !void {
+/// What the menu calls the shell of the account.
+const system = "System";
+/// And the font, when it is not set.
+const as_code = "Same as Code";
+const shells = [_][]const u8{ "/usr/bin/fish", "/usr/bin/bash", "/usr/bin/zsh", "/usr/bin/nu", "/usr/local/bin/nu", "/usr/bin/pwsh", "/usr/bin/elvish", "/usr/bin/xonsh", "/usr/bin/ksh", "/usr/bin/tcsh", "/usr/bin/dash", "/bin/sh" };
+
+pub fn setText(a: *App, t: settings.Text, given: []const u8) !void {
+    const v = if (t == .terminal_shell and std.mem.eql(u8, given, system) or t == .terminal_font and std.mem.eql(u8, given, as_code)) "" else given;
     if (t == .theme) try a.store.setTheme(v) else try a.store.setText(t, v);
     switch (t) {
-        .ui_font, .code_font => a.g.loadFonts(a),
+        .ui_font, .code_font, .terminal_font => a.g.loadFonts(a),
         .icon_theme => a.g.pickIcons(a),
+        .terminal_shell => return,
         .theme, .light_theme, .dark_theme => {
             a.panel.hsl_of = null;
             try a.retheme();
@@ -469,6 +478,8 @@ pub fn textValue(a: *App, t: settings.Text) []const u8 {
         .ui_font => a.g.uiFont(a),
         .code_font => a.g.codeFont(a),
         .icon_theme => a.g.iconTheme(a),
+        .terminal_font => if (a.store.texts.get(t).len > 0) a.store.texts.get(t) else as_code,
+        .terminal_shell => if (a.store.texts.get(t).len > 0) a.store.texts.get(t) else system,
         .theme, .light_theme, .dark_theme => a.store.themeOf(t),
     };
     return if (v.len > 0) v else gui.Gui.plain_icons;
@@ -507,7 +518,17 @@ fn listMenu(a: *App) !void {
     switch (p.menu orelse return) {
         .setting => |i| try p.menu_items.appendSlice(a.gpa, settings.infos[i].labels),
         .text => |t| switch (t) {
-            .ui_font, .code_font => for (a.g.allFamilies(a)) |s| if (matches(q, &.{s})) try p.menu_items.append(a.gpa, s),
+            .ui_font, .code_font, .terminal_font => {
+                if (t == .terminal_font and matches(q, &.{as_code})) try p.menu_items.append(a.gpa, as_code);
+                for (a.g.allFamilies(a)) |s| if (matches(q, &.{s})) try p.menu_items.append(a.gpa, s);
+            },
+            .terminal_shell => {
+                if (matches(q, &.{system})) try p.menu_items.append(a.gpa, system);
+                for (shells) |s| if (matches(q, &.{s})) {
+                    std.Io.Dir.cwd().access(a.io, s, .{}) catch continue;
+                    try p.menu_items.append(a.gpa, s);
+                };
+            },
             .icon_theme => {
                 for (a.g.iconThemes(a)) |x| if (matches(q, &.{x.name})) try p.menu_items.append(a.gpa, x.name);
                 if (matches(q, &.{gui.Gui.plain_icons})) try p.menu_items.append(a.gpa, gui.Gui.plain_icons);

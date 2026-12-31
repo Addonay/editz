@@ -16,7 +16,7 @@ const Rect = canvas.Rect;
 
 pub const everywhere = canvas.everywhere;
 
-pub const FaceName = enum { ui, bold, code, italic, slant, mono, strong };
+pub const FaceName = enum { ui, bold, code, italic, slant, mono, strong, terminal, terminal_italic };
 pub const Align = enum { left, center, right };
 
 const Op = struct {
@@ -128,7 +128,11 @@ pub const Gui = struct {
         return if (own.len > 0) own else if (g.zed.code_font.len > 0) g.zed.code_font else "monospace";
     }
 
-    const code_faces = [_]FaceName{ .code, .italic, .mono, .strong };
+    const code_faces = [_]FaceName{ .code, .italic, .mono, .strong, .terminal, .terminal_italic };
+    /// The terminal's own, or that of code.
+    pub fn terminalFace(g: *const Gui) FaceName {
+        return if (g.faces.getPtrConst(.terminal).fonts.items.len > 0) .terminal else .code;
+    }
     /// Draw ligatures in code from now on, or not.
     pub fn setLigatures(g: *Gui, on: bool) void {
         for (code_faces) |x| g.faces.getPtr(x).ligatures = on;
@@ -145,7 +149,10 @@ pub const Gui = struct {
         for (code_faces) |x| g.faces.getPtr(x).ligatures = a.set.ligatures;
         const al = a.frame.allocator();
         const strong = std.math.clamp(a.set.ui_weight + 250, 600, 900);
-        const want = [_]struct { FaceName, []const u8, []const u8 }{
+        const own = a.store.texts.get(.terminal_font);
+        const terminal_family = if (own.len > 0) own else g.codeFont(a);
+        const weight = if (a.set.terminal_font_weight > 0) a.set.terminal_font_weight else a.set.code_weight;
+        const all = [_]struct { FaceName, []const u8, []const u8 }{
             .{ .ui, g.uiFont(a), styled(al, "", a.set.ui_weight) },
             .{ .bold, g.uiFont(a), styled(al, "", strong) },
             .{ .code, g.codeFont(a), styled(al, "", a.set.code_weight) },
@@ -155,7 +162,11 @@ pub const Gui = struct {
             .{ .mono, g.codeFont(a), styled(al, "", @max(a.set.code_weight, a.set.ui_weight)) },
             // The letters that were typed, in suggestions.
             .{ .strong, g.codeFont(a), styled(al, "", @max(a.set.code_weight + 300, 700)) },
+            .{ .terminal, terminal_family, styled(al, "", weight) },
+            .{ .terminal_italic, terminal_family, styled(al, ":italic", weight) },
         };
+        // The last two only if they differ from those of code.
+        const want = all[0 .. all.len - @as(usize, if (own.len > 0 or weight != a.set.code_weight) 0 else 2)];
         // Each search is a program of its own, so run them side by side.
         const Search = struct {
             file: ?[]u8 = null,
@@ -164,13 +175,13 @@ pub const Gui = struct {
                 s.file = findFont(gpa, io, family, style) catch null;
             }
         };
-        var found: [want.len][2]Search = @splat(@splat(.{}));
-        for (want, &found) |w, *two| for (two, [_][]const u8{ w[1], if (w[0] == .ui or w[0] == .bold or w[0] == .slant) "DejaVu Sans" else "DejaVu Sans Mono" }) |*s, family| {
+        var found: [all.len][2]Search = @splat(@splat(.{}));
+        for (want, found[0..want.len]) |w, *two| for (two, [_][]const u8{ w[1], if (w[0] == .ui or w[0] == .bold or w[0] == .slant) "DejaVu Sans" else "DejaVu Sans Mono" }) |*s, family| {
             s.thread = std.Thread.spawn(.{}, Search.run, .{ s, g.gpa, a.io, family, w[2] }) catch null;
             if (s.thread == null) s.run(g.gpa, a.io, family, w[2]);
         };
         // The second fills in characters the first lacks.
-        for (want, &found) |w, *two| for (two) |*s| {
+        for (want, found[0..want.len]) |w, *two| for (two) |*s| {
             if (s.thread) |t| t.join();
             const file = s.file orelse continue;
             defer g.gpa.free(file);
