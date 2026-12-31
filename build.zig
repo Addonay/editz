@@ -23,9 +23,15 @@ const Program = struct {
             mod.addAnonymousImport(b.fmt("icon-{d}", .{side}), .{ .root_source_file = b.path(b.fmt("assets/icons/{d}.png", .{side})) });
         }
         // The same options for each, so that zer0 and the editor share one copy.
-        for ([_][]const u8{ "zer0", "gpu", "zafi", "wuffz", "zvg" }) |name| {
+        // It brings its own HarfBuzz: that of the system cannot paint the emoji
+        // that Fedora has, and may not be there.
+        const zer0 = b.dependency("zer0", .{ .target = p.target, .optimize = parts, .@"system-libs" = false }).module("zer0");
+        mod.addImport("zer0", zer0);
+        for ([_][]const u8{ "gpu", "zafi", "wuffz", "zvg" }) |name| {
             mod.addImport(name, b.dependency(name, opts).module(name));
         }
+        // What zer0 draws text with, for letters that the fonts of code lack.
+        mod.addImport("cozmic", zer0.import_table.get("cozmic").?);
         // Of Ghostty only what a terminal knows, not the program.
         const ghostty = b.dependency("ghostty", .{ .target = p.target, .optimize = parts });
         mod.addImport("ghostty-vt", ghostty.module("ghostty-vt"));

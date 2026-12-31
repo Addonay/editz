@@ -1,6 +1,8 @@
 //! Code in a size or font of its own, drawn as one picture per line.
 const std = @import("std");
 const term = @import("../screen/term.zig");
+const bidi = @import("../text/bidi.zig");
+const others = @import("../screen/others.zig");
 const gui = @import("../screen/gui.zig");
 const gfx = @import("../screen/gfx.zig");
 const canvas = @import("../screen/canvas.zig");
@@ -59,7 +61,7 @@ pub fn closeGrid(a: *App) void {
     // The window's own cursor only fits its own cells.
     if (a.cursor) |c| {
         a.cursor = null;
-        const r = a.px(.{ .x = c[0], .y = c[1], .w = 1, .h = 1 });
+        const r = a.px(.{ .x = a.p.grid.across(c[0], c[1], a.set.cursor == .bar), .y = c[1], .w = 1, .h = 1 });
         const k = a.u();
         a.t.caret = r;
         const on = !a.set.blink or @mod(@divFloor(a.t.now() - a.last_input, 530), 2) == 0;
@@ -136,27 +138,39 @@ pub fn paintStrip(a: *App, cells: []const term.Cell) !void {
     const g = &a.p.grid;
     const m = a.p.text;
     try g.paint.reset(@intFromFloat(@as(f32, @floatFromInt(cells.len)) * m.cw + m.cw / 2), @intFromFloat(m.ch));
+    // Where each cell shows, and whether other fonts draw it.
+    const al = a.frame.allocator();
+    const seen = try al.alloc(usize, cells.len);
+    const foreign = try al.alloc(bool, cells.len);
     const face = a.g.faces.getPtr(g.faces[0]);
     const slanted = a.g.faces.getPtr(g.faces[1]);
     const line = face.baseline(g.size, m.ch);
     const thick = @max(@round(g.size / 14), 1);
-    a.paintRuns(cells, face, slanted, line);
+    var any = false;
+    for (cells, seen, foreign, 0..) |c, *at, *other, i| {
+        at.* = if (c.cp < 0x300 and c.cp != ' ' and c.cp != '.' and c.cp != '-') i else bidi.seen(cells, i);
+        const f = if (c.style.italic and slanted.fonts.items.len > 0) slanted else face;
+        other.* = if (f.others) |o| o.wants(f, c) else false;
+        any = any or other.*;
+    }
+    if (any) paintOthers(a, cells, seen, foreign, line);
+    a.paintRuns(cells, seen, foreign, face, slanted, line);
     for (cells, 0..) |c, i| {
-        const x = @as(f32, @floatFromInt(i)) * m.cw;
+        const x = @as(f32, @floatFromInt(seen[i])) * m.cw;
         if (c.style.curl) |ink| {
             wave(&g.paint, x, m.cw, line, g.size, ink);
         }
         if (c.style.underline) g.paint.shape(.{ .rect = .{ .x = x, .y = @min(line + thick * 2, m.ch - thick), .w = m.cw, .h = thick }, .color = c.style.fg }, 0, 0);
         if (c.cp == 0 or c.cp == ' ') continue;
-        if (!plain(c)) {
+        if (!plain(c) and !foreign[i]) {
             const f = if (c.style.italic and slanted.fonts.items.len > 0) slanted else face;
             var buf: [8]u8 = undefined;
-            var n: usize = std.unicode.utf8Encode(c.cp, &buf) catch continue;
-            const cells_wide: f32 = @floatFromInt(@max(term.charWidth(c.cp), 1));
-            const pad = (cells_wide * m.cw - f.width(g.size, buf[0..n])) / 2;
-            if (c.mark != 0) n += std.unicode.utf8Encode(c.mark, buf[n..]) catch 0;
-            _ = f.draw(&g.paint, g.size, x + pad, line, c.style.fg, buf[0..n], gui.everywhere);
-            if (c.style.bold) _ = f.draw(&g.paint, g.size, x + pad + 0.5, line, c.style.fg, buf[0..n], gui.everywhere);
+            const s = term.textOf(c, &buf);
+            if (s.len == 0) continue;
+            const cells_wide: f32 = if (i + 1 < cells.len and cells[i + 1].cp == 0) 2 else @floatFromInt(@max(term.charWidth(c.cp), 1));
+            const pad = (cells_wide * m.cw - f.width(g.size, s[0..term.decodeOne(s).len])) / 2;
+            _ = f.draw(&g.paint, g.size, x + pad, line, c.style.fg, s, gui.everywhere);
+            if (c.style.bold) _ = f.draw(&g.paint, g.size, x + pad + 0.5, line, c.style.fg, s, gui.everywhere);
         }
         if (c.style.strike) g.paint.shape(.{ .rect = .{ .x = x, .y = line - @round(g.size * 0.28), .w = m.cw, .h = thick }, .color = c.style.fg }, 0, 0);
     }
@@ -184,18 +198,71 @@ fn wave(c: *canvas.Canvas, x: f32, w: f32, line: f32, size: f32, ink: canvas.Col
     }
 }
 
+/// Whether nothing shows at a place. Blanks stay among their neighbours.
+fn blankAt(cells: []const term.Cell, seen: []const usize, x: usize) bool {
+    for (cells, seen) |c, at| if (at == x) return c.cp == ' ';
+    return true;
+}
+/// Draw the characters that need other fonts.
+pub fn paintOthers(a: *App, cells: []const term.Cell, seen: []const usize, foreign: []const bool, line: f32) void {
+    const g = &a.p.grid;
+    const o = a.g.others orelse return;
+    const cw = a.p.text.cw;
+    const al = a.frame.allocator();
+    var i: usize = 0;
+    while (i < cells.len) {
+        if (!foreign[i]) {
+            i += 1;
+            continue;
+        }
+        const first = i;
+        const cp = cells[i].cp;
+        var s: std.ArrayList(u8) = .empty;
+        // The cell of each byte.
+        var from: std.ArrayList(u32) = .empty;
+        const word = others.joins(cp);
+        while (i < cells.len and foreign[i]) {
+            const c = cells[i];
+            if (i > first and (!word or !others.joins(c.cp) or bidi.rtl(c.cp) != bidi.rtl(cp) or bidi.digit(c.cp) != bidi.digit(cp) or o.pick(c.cp, false) != o.pick(cp, false))) break;
+            var buf: [8]u8 = undefined;
+            const t = term.textOf(c, &buf);
+            s.appendSlice(al, t) catch return;
+            from.appendNTimes(al, @intCast(i), t.len) catch return;
+            i += 1;
+        }
+        // The other half of a wide one.
+        if (i < cells.len and cells[i].cp == 0) i += 1;
+        const r = o.shape(s.items) orelse continue;
+        if (r.w <= 0) continue;
+        const own = @as(f32, @floatFromInt(i - first)) * cw;
+        // A blank on each side can give a quarter of itself.
+        const lo = @min(seen[first], seen[i - 1]);
+        const hi = lo + (i - first);
+        const spare = lo > 0 and blankAt(cells, seen, lo - 1) and (hi >= cells.len or blankAt(cells, seen, hi));
+        const room = if (spare) own + cw / 2 else own;
+        // Letters of any width have to do with the cells there are.
+        const size = g.size * @min(room / (r.w * g.size), @as(f32, if (word) 1.15 else 1));
+        const x = @as(f32, @floatFromInt(lo)) * cw + (own - r.w * size) / 2;
+        for (r.glyphs) |q| {
+            const style = cells[from.items[@min(q.at, from.items.len - 1)]].style;
+            o.one(&g.paint, r, q, size, x, line, style.fg, gui.everywhere);
+            if (style.bold and r.font != 0) o.one(&g.paint, r, q, size, x + 0.5, line, style.fg, gui.everywhere);
+        }
+    }
+}
+
 /// One cell, one character: what ligatures can be made of.
 fn plain(c: term.Cell) bool {
     return c.cp != 0 and c.mark == 0 and term.charWidth(c.cp) == 1;
 }
 /// Draw the plain cells, those beside each other in one go.
-pub fn paintRuns(a: *App, cells: []const term.Cell, face: *gfx.Face, slanted: *gfx.Face, line: f32) void {
+pub fn paintRuns(a: *App, cells: []const term.Cell, seen: []const usize, foreign: []const bool, face: *gfx.Face, slanted: *gfx.Face, line: f32) void {
     const g = &a.p.grid;
     const cw = a.p.text.cw;
     var glyphs: [gfx.Face.run_max]u16 = undefined;
     var i: usize = 0;
     while (i < cells.len) {
-        if (!plain(cells[i])) {
+        if (!plain(cells[i]) or foreign[i]) {
             i += 1;
             continue;
         }
@@ -205,7 +272,8 @@ pub fn paintRuns(a: *App, cells: []const term.Cell, face: *gfx.Face, slanted: *g
         const font, _ = f.glyphOf(cells[i].cp);
         while (i < cells.len and i - first < glyphs.len) : (i += 1) {
             const c = cells[i];
-            if (!plain(c) or c.style.italic != italic) break;
+            if (!plain(c) or foreign[i] or c.style.italic != italic) break;
+            if (i > first and seen[i] != seen[i - 1] + 1) break;
             // A block cursor shows the character that it is on.
             if (i > first and (a.under(c) or a.under(cells[i - 1]))) break;
             const from, const glyph = f.glyphOf(c.cp);
@@ -219,7 +287,7 @@ pub fn paintRuns(a: *App, cells: []const term.Cell, face: *gfx.Face, slanted: *g
             const step = f.fonts.items[font].advance(q.glyph) * g.size;
             if (last != q.at) {
                 const own = f.fonts.items[font].advance(glyphs[q.at]) * g.size;
-                x = @as(f32, @floatFromInt(first + q.at)) * cw + (cw - own) / 2;
+                x = @as(f32, @floatFromInt(seen[first + q.at])) * cw + (cw - own) / 2;
             }
             last = q.at;
             defer x += step;

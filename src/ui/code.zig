@@ -2,6 +2,7 @@
 const std = @import("std");
 const links = @import("../lsp/links.zig");
 const term = @import("../screen/term.zig");
+const bidi = @import("../text/bidi.zig");
 const canvas = @import("../screen/canvas.zig");
 const syntax = @import("../syntax/syntax.zig");
 const doc_mod = @import("../text/doc.zig");
@@ -60,7 +61,7 @@ fn textCol(d: *const Doc, l: Line, pos: usize) usize {
     const stop = @min(pos - l.from, l.text.len);
     while (i < stop) {
         const c = term.decodeChar(l.text[i..]);
-        col += if (huge) c.len else d.advance(c.cp, col);
+        col += if (huge) c.len else d.advanceOf(c, col);
         i += c.len;
     }
     return col;
@@ -194,16 +195,14 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
             }
             if (p >= stop or l.see(col) >= width) break;
             const c = term.decodeChar(l.text[p..]);
-            const adv = if (huge) c.len else d.advance(c.cp, plain);
+            const adv = if (huge) c.len else d.advanceOf(c, plain);
             defer {
                 p += c.len;
                 col += adv;
                 plain += adv;
             }
             if (adv == 0) {
-                if (last) |q| if (c.cp >= 0x300 and c.cp < 0x2000) {
-                    q.mark = c.cp;
-                };
+                if (last) |q| if (term.isMark(c.cp)) term.addMark(q, c.cp);
                 continue;
             }
             const sx = l.see(col);
@@ -224,8 +223,8 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
             const kind = if (colored) kinds[p] else .text;
             const style: Style = if (odd) .{ .fg = a.th.faint } else a.codeStyle(kind);
             last = a.cell(cx, y);
-            if (last) |q| q.* = .{ .cp = if (odd) '·' else c.cp, .style = style };
-            if (term.charWidth(c.cp) == 2 and !odd) {
+            if (last) |q| q.* = .{ .cp = if (odd) '·' else c.cp, .mark = if (odd or c.cp < 0x300) 0 else term.markOf(l.text[p..][0..c.len]), .style = style };
+            if (c.width() == 2 and !odd) {
                 if (sx + 1 < width) {
                     if (a.cell(cx + 1, y)) |q| q.* = .{ .cp = 0, .style = style };
                 } else if (last) |q| {
@@ -314,7 +313,7 @@ pub fn drawHint(a: *App, h: doc_mod.Hint, x0: i32, y: i32, at: isize, width: usi
     var i: usize = 0;
     while (i < h.text.len) {
         const c = term.decodeChar(h.text[i..]);
-        const w: isize = term.charWidth(c.cp);
+        const w: isize = c.width();
         if (w > 0 and col >= 0 and col + w <= width) {
             const x = x0 + @as(i32, @intCast(col));
             if (a.cell(x, y)) |q| q.* = .{ .cp = c.cp, .style = .{ .fg = color } };
@@ -467,7 +466,7 @@ pub fn highlight(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width:
             if (si == d.primary) {
                 a.cursor = c;
             } else {
-                const r = a.px(.{ .x = c[0], .y = c[1], .w = 1, .h = 1 });
+                const r = a.px(.{ .x = if (a.in_grid) a.p.grid.across(c[0], c[1], true) else c[0], .y = c[1], .w = 1, .h = 1 });
                 a.shape(.under, .{ .x = r.x, .y = r.y, .w = if (a.t.graphics) @max(k, 2) else r.w, .h = r.h }, @splat(0), a.th.cursor);
             }
             break;
@@ -488,6 +487,13 @@ pub fn span(a: *App, d: *const Doc, l: Line, s: usize, e: usize, x0: i32, y0: i3
     };
     c1 = @min(c1, @as(isize, @intCast(width)));
     if (c1 <= c0) return null;
+    // Part of a word that is written from right to left.
+    if (a.in_grid) {
+        const cells = a.p.grid.line(y0 + l.y);
+        const first: usize = @intCast(@max(x0 + @as(i32, @intCast(c0)), 0));
+        const n: usize = @intCast(c1 - c0);
+        if (bidi.stretch(cells, first)) |r| if (first + n <= r[1]) return a.px(.{ .x = @intCast(r[0] + r[1] - first - n), .y = y0 + l.y, .w = @intCast(n), .h = 1 });
+    }
     return a.px(.{ .x = x0 + @as(i32, @intCast(c0)), .y = y0 + l.y, .w = @intCast(c1 - c0), .h = 1 });
 }
 

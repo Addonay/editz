@@ -766,7 +766,7 @@ fn spot(a: *App) usize {
         var i = r.lo;
         while (i < r.hi) {
             const c = term.decodeChar(s.out.text.items[i..r.hi]);
-            const n = term.charWidth(c.cp);
+            const n = c.width();
             if (w + n > x) break;
             w += n;
             i += c.len;
@@ -804,7 +804,7 @@ fn wrap(t: []const u8, at: usize, hi: usize, w: i32) usize {
     var n: i32 = 0;
     while (i < hi) {
         const c = term.decodeChar(t[i..hi]);
-        n += term.charWidth(c.cp);
+        n += c.width();
         if (n > w and i > at) break;
         i += c.len;
     }

@@ -92,7 +92,7 @@ const Shell = struct {
         const s = try a.gpa.create(Shell);
         errdefer a.gpa.destroy(s);
         s.* = .{ .gpa = a.gpa, .t = undefined, .stream = undefined, .job = undefined, .tty = undefined };
-        s.t = try .init(a.io, a.gpa, .{ .cols = cols, .rows = rows, .max_scrollback_bytes = if (a.set.terminal_history == 0) 0 else null, .max_scrollback_lines = @intCast(a.set.terminal_history), .default_cursor_style = shape(a) });
+        s.t = try .init(a.io, a.gpa, .{ .cols = cols, .rows = rows, .max_scrollback_bytes = if (a.set.terminal_history == 0) 0 else null, .max_scrollback_lines = @intCast(a.set.terminal_history), .default_cursor_style = shape(a), .default_modes = .{ .grapheme_cluster = true } });
         errdefer s.t.deinit(a.gpa);
         s.stream = s.t.vtStream();
         errdefer s.stream.deinit();
@@ -915,7 +915,7 @@ fn body(a: *App, group: *Group, b: Box) !void {
                 const wide = raw.wide;
                 to.cp = if (wide == .spacer_tail) 0 else raw.codepoint();
                 if (to.cp == 0 and wide != .spacer_tail or style.flags.invisible) to.cp = ' ';
-                if (raw.content_tag == .codepoint_grapheme and line.items(.grapheme)[i].len > 0) to.mark = line.items(.grapheme)[i][0];
+                if (raw.content_tag == .codepoint_grapheme and line.items(.grapheme)[i].len > 0) for (line.items(.grapheme)[i]) |cp| term.addMark(to, @intCast(cp));
                 to.style = .{ .fg = ink, .bold = style.flags.bold, .italic = style.flags.italic, .underline = style.flags.underline != .none, .strike = style.flags.strikethrough };
             }
             if (i < n and std.meta.eql(bg, run.ink)) continue;
@@ -938,8 +938,9 @@ fn body(a: *App, group: *Group, b: Box) !void {
         var v = seen;
         v.y -= group.lead;
         const wide = v.wide_tail or v.x + 1 < cols and g.cells.items[@as(usize, v.y) * cols + v.x + 1].cp == 0;
+        const style = cursor.visual_style;
         const at: canvas.Rect = .{
-            .x = p.text.x + @as(f32, @floatFromInt(v.x - @intFromBool(v.wide_tail))) * cw,
+            .x = p.text.x + @as(f32, @floatFromInt(g.across(@intCast(v.x - @intFromBool(v.wide_tail)), @intCast(v.y), style == .bar))) * cw,
             .y = p.text.y + @as(f32, @floatFromInt(v.y)) * ch,
             .w = if (wide) 2 * cw else cw,
             .h = ch,
@@ -947,7 +948,6 @@ fn body(a: *App, group: *Group, b: Box) !void {
         const thin = @max(a.u(), 1);
         // Without the keyboard it is there, but fainter or empty.
         const ink = if (active) f.cursor else f.cursor.mix(f.bg, 0.5);
-        const style = cursor.visual_style;
         if (style == .block_hollow or style == .block and !active) {
             for ([_]canvas.Rect{
                 .{ .x = at.x, .y = at.y, .w = at.w, .h = thin },

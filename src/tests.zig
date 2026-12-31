@@ -1,5 +1,7 @@
 //! Every file with tests.
 test {
+    _ = @import("text/bidi.zig");
+    _ = @import("screen/others.zig");
     _ = @import("zeta/edits.zig");
     _ = @import("zeta/context.zig");
     _ = @import("zeta/related.zig");

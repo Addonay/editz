@@ -184,7 +184,7 @@ pub fn skipCols(s: []const u8, n: usize) []const u8 {
     var col: usize = 0;
     while (i < s.len and col < n) {
         const c = term.decodeChar(s[i..]);
-        col += @intCast(term.charWidth(c.cp));
+        col += @intCast(c.width());
         i += c.len;
     }
     return s[i..];

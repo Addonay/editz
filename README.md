@@ -4,7 +4,7 @@
 <p align="center">A code editor in a window of its own, with the looks of the terminal's Editz.</p>
 
 <p align="center">
-  <img alt="version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-blue">
+  <img alt="version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-blue">
   <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
 </p>
@@ -447,6 +447,8 @@ are remembered per theme.
 Fonts, their sizes and weights, the line height and the icon theme follow your
 Zed settings, if there are any, until you choose others. The code font is for code; the
 UI font is for everything else, from the sidebar and tabs to the documentation of a symbol.
+Emoji and scripts that they lack come from the other fonts on your system, in Fontconfig's order.
+Arabic, Hebrew and the like are joined and read from right to left, each stretch on its own.
 
 `Ctrl+R` lists recent projects, then the folders next to them. Type a path that
 starts with `~` or `/` to go anywhere; `Tab` steps into a folder. Each project's

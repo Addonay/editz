@@ -4,6 +4,9 @@ const std = @import("std");
 const z = @import("zer0");
 const gpu = @import("gpu");
 const icons = @import("icons.zig");
+const others = @import("../screen/others.zig");
+const Others = others.Others;
+const term = @import("../screen/term.zig");
 const pictures = @import("pictures.zig");
 const Box = @import("layout.zig").Box;
 const canvas = @import("../screen/canvas.zig");
@@ -32,10 +35,13 @@ fn font(engine: *z.renderer.TextEngine, io: std.Io, pattern: []const u8, family:
     defer a.free(r.stdout);
     defer a.free(r.stderr);
     if (!r.term.success() or r.stdout.len == 0) return error.FontNotFound;
+    try register(engine, r.stdout, 0, family);
+}
+fn register(engine: *z.renderer.TextEngine, file: []const u8, index: i32, family: []const u8) !void {
     // By its path: the file is mapped once it is needed. Loading it would
     // keep a copy of all of it, and some fonts have 15 MB.
-    const id = try engine.fsys.dbMut().addFace(r.stdout, 0, &.{family}, family, 400, .normal, .normal, true);
-    try engine.fsys.addFontSource(id, r.stdout, 0, false, true, null);
+    const id = try engine.fsys.dbMut().addFace(file, @intCast(index), &.{family}, family, 400, .normal, .normal, true);
+    try engine.fsys.addFontSource(id, file, @intCast(index), false, true, null);
     try engine.raster.addFromFontSystem(&engine.fsys, &.{id});
     engine.bindRaster();
 }
@@ -61,6 +67,9 @@ pub const Canvas = struct {
     chosen: u32 = 0,
     /// What they were chosen for.
     of: u64 = 0,
+    /// Fonts for what these lack, and which of them the engine has got.
+    others: ?*Others = null,
+    given: std.StaticBitSet(256) = .empty,
     /// How wide a letter is, for a font size of 1.
     /// All letters have the same width.
     fixed: bool = true,
@@ -229,18 +238,43 @@ pub const Canvas = struct {
         });
     }
 
+    /// Give the engine the fonts that a text needs.
+    fn lend(c: *Canvas, str: []const u8) void {
+        const o = c.others orelse return;
+        var i: usize = 0;
+        while (i < str.len) {
+            if (str[i] < 0xcc) {
+                i += 1;
+                continue;
+            }
+            const q = term.decodeChar(str[i..]);
+            i += q.len;
+            // Symbols that all fonts for code have, and icons of their own.
+            if ((q.cp >= 0x2000 and q.cp < 0x2300) or (q.cp >= 0x2500 and q.cp < 0x2600) or (q.cp >= 0xe000 and q.cp < 0xf900)) continue;
+            const n = o.pick(q.cp, q.wide or others.emoji(q.cp)) orelse continue;
+            if (c.given.isSet(n)) continue;
+            c.given.set(n);
+            var name: [16]u8 = undefined;
+            const from = o.fonts[n];
+            register(&c.engine, from.file, from.index, std.fmt.bufPrint(&name, "Other{d}", .{n}) catch continue) catch {};
+        }
+    }
+
     pub fn draw(c: *Canvas, x: f32, y: f32, color: Ink, str: []const u8, look: Look) !void {
         if (str.len == 0 or std.mem.trim(u8, str, " ").len == 0) return;
         if (c.used == c.labels.items.len) {
             try c.labels.ensureUnusedCapacity(c.a, 1);
             c.labels.appendAssumeCapacity(try Label.init(c.a, look.size, look.height));
         }
+        c.lend(str);
         const label = &c.labels.items[c.used];
         c.used += 1;
         _ = try label.update(&c.engine, .{
             .text = str,
             .family = c.nameOf(look.face),
             .wrap = .none,
+            // Also what is read from the right.
+            .alignment = .left,
             .font_size = look.size,
             .line_height = look.height,
         });

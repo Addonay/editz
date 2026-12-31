@@ -571,6 +571,10 @@ pub const Doc = struct {
         return @intCast(term.charWidth(cp));
     }
 
+    pub fn advanceOf(d: *const Doc, c: term.Char, col: usize) usize {
+        return if (c.wide) 2 else d.advance(c.cp, col);
+    }
+
     pub fn colOf(d: *const Doc, pos: usize) usize {
         const line = d.buf.lineOf(pos);
         const start = d.buf.lineStart(line);
@@ -581,7 +585,7 @@ pub const Doc = struct {
         var i: usize = 0;
         while (i < s.len) {
             const c = term.decodeChar(s[i..]);
-            col += d.advance(c.cp, col);
+            col += d.advanceOf(c, col);
             i += c.len;
         }
         return col;
@@ -597,7 +601,7 @@ pub const Doc = struct {
         var i: usize = 0;
         while (i < s.len) {
             const c = term.decodeChar(s[i..]);
-            const w = d.advance(c.cp, col);
+            const w = d.advanceOf(c, col);
             // Clicking the right half of a character means after it.
             // After a wide one `col` can be past `want`; marks that take no room
             // stay with the character before them.
@@ -613,12 +617,12 @@ pub const Doc = struct {
         const s = d.buf.read(pos, &tmp);
         if (s.len == 0) return pos;
         if (std.mem.startsWith(u8, s, "\r\n")) return pos + 2;
-        var i = term.decodeChar(s).len;
+        var i = term.decodeOne(s).len;
         if (s[0] < 0x20) return pos + 1;
         var joins = false;
-        var flag = isFlag(term.decodeChar(s).cp);
+        var flag = isFlag(term.decodeOne(s).cp);
         while (i < s.len) {
-            const c = term.decodeChar(s[i..]);
+            const c = term.decodeOne(s[i..]);
             if (term.charWidth(c.cp) != 0 and !joins and !(flag and isFlag(c.cp))) break;
             flag = false;
             joins = c.cp == joiner;
@@ -636,7 +640,7 @@ pub const Doc = struct {
     fn charBefore(s: []const u8, i: usize) struct { cp: u21, len: usize } {
         var k: usize = 1;
         while (k < 4 and k < i and s[i - k] & 0xc0 == 0x80) k += 1;
-        const c = term.decodeChar(s[i - k .. i]);
+        const c = term.decodeOne(s[i - k .. i]);
         return if (c.len == k) .{ .cp = c.cp, .len = k } else .{ .cp = s[i - 1], .len = 1 }; // not UTF-8: one byte at a time
     }
     pub fn prev(d: *const Doc, pos: usize) usize {

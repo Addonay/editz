@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const canvas = @import("canvas.zig");
 const term = @import("term.zig");
 const gfx = @import("gfx.zig");
+const Others = @import("others.zig").Others;
 const icons = @import("icons.zig");
 const lucide = @import("lucide.zig");
 const ui = @import("../ui/ui.zig");
@@ -38,6 +39,8 @@ pub const Gui = struct {
     version: u32 = 0,
     gpa: Allocator,
     faces: std.EnumArray(FaceName, gfx.Face),
+    /// What the faces lack. They all share it.
+    others: ?*Others = null,
     /// Fonts are only read when something needs them.
     state: enum { unread, ready, missing } = .unread,
     /// What goes above the terminal's text, and pages that go below it.
@@ -65,6 +68,10 @@ pub const Gui = struct {
     }
     pub fn deinit(g: *Gui) void {
         for (&g.faces.values) |*f| f.deinit();
+        if (g.others) |o| {
+            o.deinit();
+            g.gpa.destroy(o);
+        }
         g.forgetImages();
         g.images.deinit(g.gpa);
         g.above.ops.deinit(g.gpa);
@@ -140,9 +147,14 @@ pub const Gui = struct {
     }
 
     pub fn loadFonts(g: *Gui, a: *App) void {
+        if (g.others == null) if (g.gpa.create(Others)) |o| {
+            o.* = .init(g.gpa, a.io);
+            g.others = o;
+        } else |_| {};
         for (&g.faces.values) |*f| {
             f.deinit();
             f.* = .init(g.gpa);
+            f.others = g.others;
         }
         g.version += 1;
         for (code_faces) |x| g.faces.getPtr(x).code = true;
@@ -187,6 +199,7 @@ pub const Gui = struct {
             defer g.gpa.free(file);
             g.faces.getPtr(w[0]).add(a.io, file) catch {};
         };
+        a.t.paint.others = g.others;
         a.t.setFont(g.uiFont(a), a.set.ui_weight) catch {};
         a.force = true;
         g.state = if (g.faces.get(.ui).fonts.items.len > 0 and g.faces.get(.bold).fonts.items.len > 0 and g.faces.get(.code).fonts.items.len > 0) .ready else .missing;

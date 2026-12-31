@@ -39,7 +39,7 @@ const Units = struct {
             u.i = 0;
         }
         if (u.i >= u.s.len) return false;
-        const c = term.decodeChar(u.s[u.i..]);
+        const c = term.decodeOne(u.s[u.i..]);
         u.i += c.len;
         u.at += c.len;
         u.n += if (c.cp >= 0x10000) 2 else 1;

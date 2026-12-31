@@ -47,7 +47,7 @@ fn positionIn(s: []const u8, pos: usize, utf16: bool) Position {
     var n: usize = 0;
     var i = start;
     while (i < pos) {
-        const c = term.decodeChar(s[i..]);
+        const c = term.decodeOne(s[i..]);
         i += c.len;
         n += if (c.cp >= 0x10000) 2 else 1;
     }

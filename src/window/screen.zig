@@ -4,6 +4,8 @@
 //! device pixels, measured from its first row, a little below the edge of the
 //! window; the window's own parts are in logical points.
 const std = @import("std");
+const others = @import("../screen/others.zig");
+const bidi = @import("../text/bidi.zig");
 const z = @import("zer0");
 const gpu = @import("gpu");
 const wuffz = @import("wuffz");
@@ -638,6 +640,12 @@ pub const Screen = struct {
                 try add(t.gpa, &line, first);
                 // Letters beside each other go together, unless the font may
                 // not have them in the width of a cell.
+                if (others.joins(first.cp)) {
+                    // Words of these are drawn as a whole.
+                    const back = bidi.rtl(first.cp);
+                    const to = if (bidi.stretch(row, from)) |r| r[1] else 0;
+                    while (x < row.len and std.meta.eql(row[x].style, first.style) and (if (back) x < to else others.joins(row[x].cp))) : (x += 1) try add(t.gpa, &line, row[x]);
+                }
                 if (plain(first)) while (x < row.len and plain(row[x]) and std.meta.eql(row[x].style, first.style)) : (x += 1) try add(t.gpa, &line, row[x]);
                 const s = first.style;
                 const face: scene.Face = if (s.italic) .italic else if (s.bold) .bold else .plain;
@@ -648,7 +656,8 @@ pub const Screen = struct {
                     cursor_x = f(from) * t.cw + try c.measure(line.items[0..@min(n, line.items.len)], size, face);
                 };
                 try c.draw(f(from) * t.cw * k, top_px * k, s.fg, line.items, .{
-                    .size = size * k,
+                    // Emoji are wider than the two cells they have.
+                    .size = (if (others.emoji(first.cp)) @min(size, 1.6 * t.cw) else size) * k,
                     .height = @floor(t.ch) * k,
                     .face = face,
                 });
@@ -677,11 +686,7 @@ pub const Screen = struct {
         return c.cp >= ' ' and c.cp < 0x300 and c.mark == 0;
     }
     fn add(gpa: Allocator, out: *std.ArrayList(u8), c: Cell) !void {
-        for ([_]u21{ c.cp, c.mark }) |cp| {
-            if (cp == 0) continue;
-            var buf: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(cp, &buf) catch continue;
-            try out.appendSlice(gpa, buf[0..n]);
-        }
+        var buf: [8]u8 = undefined;
+        try out.appendSlice(gpa, @import("../screen/term.zig").textOf(c, &buf));
     }
 };

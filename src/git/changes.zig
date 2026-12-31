@@ -1281,7 +1281,7 @@ pub fn drawSource(a: *App, b: Box, lang: *const syntax.Lang, state: syntax.State
         if (i >= lo and span[0] < 0) span[0] = col;
         if (i >= hi and span[1] < 0) span[1] = col;
         const c = term.decodeChar(text[i..]);
-        const w: i32 = if (c.cp == '\t') @intCast(tab - @as(usize, @intCast(col)) % tab) else term.charWidth(c.cp);
+        const w: i32 = if (c.cp == '\t') @intCast(tab - @as(usize, @intCast(col)) % tab) else c.width();
         const at = col - @as(i32, @intCast(left));
         if (at + w > b.w) break;
         const odd = c.cp < ' ' or c.cp == 0x7f or (c.cp >= 0x80 and c.cp < 0xa0);

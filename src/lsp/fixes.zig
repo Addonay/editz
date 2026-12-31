@@ -84,7 +84,7 @@ fn column(s: []const u8, n: usize, _: bool) usize {
     var i: usize = 0;
     var k: usize = 0;
     while (i < s.len and k < n) {
-        const c = term.decodeChar(s[i..]);
+        const c = term.decodeOne(s[i..]);
         i += c.len;
         k += if (c.cp >= 0x10000) 2 else 1;
     }

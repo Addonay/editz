@@ -1,7 +1,7 @@
 .{
     .name = .editz_gui,
     .fingerprint = 0x217356952983e45e,
-    .version = "0.3.0",
+    .version = "0.3.1",
     .minimum_zig_version = "0.17.1",
     .paths = .{ "src", "assets", "build.zig", "build.zig.zon", "README.md", "tests", "test_runner.zig" },
     .dependencies = .{
@@ -22,8 +22,8 @@
             .hash = "zvg-0.1.1-xUR0mGneIQAVhUPPxXNBzuo4arzlvNJ_jco66PqWuJAt",
         },
         .zer0 = .{
-            .url = "git+https://github.com/Addonay/zer0.git?ref=v0.10.0#5e1320c4205a8c1344f02fd428f6002db1c8c5d8",
-            .hash = "zer0-0.10.0-zDMS5sK8YgDEa2hTPidU6bPugdhO9amCtWVK6f5VzGqz",
+            .url = "git+https://github.com/Addonay/zer0.git?ref=v0.10.1#4e22daa746b79695a9fc8c480b066d81e56c67c2",
+            .hash = "zer0-0.10.1-zDMS5sK8YgBdzj-genZ-qw68FmnO7YXUoKynKd7-NbqO",
         },
         .ghostty = .{
             .url = "git+https://github.com/ghostty-org/ghostty.git?ref=vt-1.1.0#58deb5fb92503433c9da25047f9e7932b0ef1a2c",

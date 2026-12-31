@@ -11,6 +11,7 @@ const view = @import("../preview/view.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const term = @import("../screen/term.zig");
+const bidi = @import("../text/bidi.zig");
 const canvas = @import("../screen/canvas.zig");
 const syntax = @import("../syntax/syntax.zig");
 const files = @import("../project/files.zig");
@@ -103,6 +104,19 @@ pub const Grid = struct {
     pub fn cell(g: *Grid, x: i32, y: i32) ?*term.Cell {
         if (x < 0 or y < 0 or x >= g.cols or y >= g.rows) return null;
         return &g.cells.items[@intCast(y * g.cols + x)];
+    }
+    pub fn line(g: *const Grid, y: i32) []const term.Cell {
+        const cols: usize = @intCast(@max(g.cols, 0));
+        if (y < 0 or y >= g.rows) return &.{};
+        const from = @as(usize, @intCast(y)) * cols;
+        return if (from + cols <= g.cells.items.len) g.cells.items[from..][0..cols] else &.{};
+    }
+    /// Where a cell shows, or the gap before it.
+    pub fn across(g: *const Grid, x: i32, y: i32, gap: bool) i32 {
+        const cells = g.line(y);
+        if (x < 0 or x > cells.len) return x;
+        const at: usize = @intCast(x);
+        return @intCast(if (gap) bidi.gap(cells, at) else bidi.seen(cells, at));
     }
 };
 /// Where code is on screen, and the size of its cells.

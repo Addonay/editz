@@ -116,7 +116,7 @@ pub const Walk = struct {
             while (now.i < s.len) {
                 while (h < hints.len and hints[h].pos <= p.from + now.i) : (h += 1) now.extra += hints[h].width;
                 const c = term.decodeChar(s[now.i..]);
-                const adv = d.advance(c.cp, now.col);
+                const adv = d.advanceOf(c, now.col);
                 const blank = c.cp == ' ' or c.cp == '\t';
                 if (!blank and @as(isize, @intCast(now.col + now.extra + adv)) > edge) break;
                 now.i += c.len;
@@ -129,7 +129,7 @@ pub const Walk = struct {
                 if (w.x <= w.indent) {
                     // Not even one character fits: show it all the same.
                     const c = term.decodeChar(s);
-                    now = .{ .i = c.len, .col = w.col + d.advance(c.cp, w.col), .extra = now.extra };
+                    now = .{ .i = c.len, .col = w.col + d.advanceOf(c, w.col), .extra = now.extra };
                     if (p.from + now.i >= p.to) return false;
                     return w.brk(p, base, now.i, now.col, now.extra);
                 }

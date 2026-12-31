@@ -1,5 +1,6 @@
 //! What the mouse points at, clicks and drags.
 const std = @import("std");
+const bidi = @import("../text/bidi.zig");
 const terminal = @import("../project/terminal.zig");
 const updates = @import("../update.zig");
 const links = @import("../lsp/links.zig");
@@ -129,7 +130,14 @@ fn placeAt(a: *const App, d: *Doc, round: f32) struct { pos: usize, x: isize } {
     const row = d.skip + @as(usize, @intCast(std.math.clamp(y, 0, @max(a.p.code.h - 1, 0))));
     // Round to the nearest gap between characters.
     const nudge: f32 = if (a.t.pixel_mouse) round else 0;
-    const cell = (a.mouse.x - a.p.text.x) / a.p.text.cw + nudge;
+    var cell = (a.mouse.x - a.p.text.x) / a.p.text.cw + nudge;
+    // Letters from right to left are not where their cells are.
+    if (cell >= nudge) {
+        const cells = a.p.grid.line(y + a.p.code.y);
+        if (nudge > 0) {
+            if (bidi.clicked(cells, cell - nudge)) |i| cell = @floatFromInt(i);
+        } else cell = @floatFromInt(bidi.seen(cells, @intFromFloat(cell)));
+    }
     const x = @floor(a.splices.plain(cell, y + a.p.code.y)) - @as(f32, @floatFromInt(a.p.code.x + a.p.gutter));
     const at = folding.step(d, .{ .head = d.top, .y = 0 }, row, false);
     const col = @as(isize, @intCast(d.left)) + @as(isize, @intFromFloat(@max(x, 0)));

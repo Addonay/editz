@@ -2,6 +2,7 @@
 //! icons come from the user's disk, so every offset in them is checked.
 const std = @import("std");
 const shape = @import("shape.zig");
+const Others = @import("others.zig").Others;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const canvas = @import("canvas.zig");
@@ -209,7 +210,7 @@ test Curve {
 }
 
 /// Paint a letter. Its edges are made to look right for its colour.
-fn stampText(c: *Canvas, m: Mask, x: i32, y: i32, color: Color, clip: Rect) void {
+pub fn stampText(c: *Canvas, m: Mask, x: i32, y: i32, color: Color, clip: Rect) void {
     const q: Curve = .of(color);
     var table: [256]f32 = undefined;
     for (&table, 0..) |*v, i| v.* = q.at(@as(f32, @floatFromInt(i)) / 255);
@@ -458,6 +459,8 @@ pub const Font = struct {
 /// Fonts in the order they are tried for a character, with finished glyphs.
 pub const Face = struct {
     gpa: Allocator,
+    /// Where characters come from that none of them has.
+    others: ?*Others = null,
     fonts: std.ArrayList(Font) = .empty,
     cache: std.AutoHashMapUnmanaged(Key, Mask) = .empty,
     path: Path,
@@ -523,10 +526,14 @@ pub const Face = struct {
     pub fn width(f: *const Face, size: f32, s: []const u8) f32 {
         if (f.fonts.items.len == 0) return 0;
         var w: f32 = 0;
-        var it = chars(s);
-        while (it.next()) |cp| {
-            const i, const g = f.find(cp);
-            w += f.fonts.items[i].advance(g) * size;
+        var it = f.parts(s);
+        while (it.next()) |p| {
+            if (p.run) |r| {
+                w += r.w * size;
+                continue;
+            }
+            var of = chars(p.s);
+            while (of.next()) |cp| w += f.pace(cp) * size;
         }
         return w;
     }
@@ -535,14 +542,73 @@ pub const Face = struct {
     pub fn fit(f: *const Face, size: f32, s: []const u8, room: f32) usize {
         if (f.fonts.items.len == 0) return 0;
         var w: f32 = 0;
-        var it = chars(s);
-        while (true) {
-            const at = it.i;
-            const cp = it.next() orelse return s.len;
-            const i, const g = f.find(cp);
-            w += f.fonts.items[i].advance(g) * size;
-            if (w > room + 0.01) return at;
+        var it = f.parts(s);
+        while (it.next()) |p| {
+            const from = it.i - p.s.len;
+            if (p.run) |r| {
+                if (w + r.w * size <= room + 0.01) {
+                    w += r.w * size;
+                    continue;
+                }
+                // The last glyph that starts in the room, from where reading does.
+                var at: usize = 0;
+                for (r.glyphs) |g| {
+                    const x = if (r.rtl) r.w - g.x else g.x;
+                    if (g.at > at and w + x * size <= room + 0.01) at = g.at;
+                }
+                return from + at;
+            }
+            var of = chars(p.s);
+            while (true) {
+                const at = of.i;
+                const cp = of.next() orelse break;
+                w += f.pace(cp) * size;
+                if (w > room + 0.01) return from + at;
+            }
         }
+        return s.len;
+    }
+    /// How far a character moves the pen, for a size of 1.
+    fn pace(f: *const Face, cp: u21) f32 {
+        const i, const g = f.find(cp);
+        return if (g == 0 and unseen(cp)) 0 else f.fonts.items[i].advance(g);
+    }
+    fn unseen(cp: u21) bool {
+        return cp >= 0x300 and @import("term.zig").charWidth(cp) == 0;
+    }
+
+    /// Stretches that are drawn in one go: by these fonts, or by others.
+    const Part = struct { s: []const u8, run: ?*const @import("others.zig").Run };
+    const Parts = struct {
+        f: *const Face,
+        s: []const u8,
+        i: usize = 0,
+
+        fn next(p: *Parts) ?Part {
+            if (p.i >= p.s.len) return null;
+            const from = p.i;
+            const o = p.f.others orelse {
+                p.i = p.s.len;
+                return .{ .s = p.s, .run = null };
+            };
+            while (p.i < p.s.len) {
+                if (p.s[p.i] < 0x80 and (p.i + 1 == p.s.len or p.s[p.i + 1] < 0x80)) {
+                    p.i += 1;
+                    continue;
+                }
+                const end = o.end(p.f, p.s, p.i) orelse {
+                    p.i += @import("term.zig").decodeOne(p.s[p.i..]).len;
+                    continue;
+                };
+                if (p.i > from) break;
+                p.i = end;
+                return .{ .s = p.s[from..end], .run = o.shape(p.s[from..end]) };
+            }
+            return .{ .s = p.s[from..p.i], .run = null };
+        }
+    };
+    fn parts(f: *const Face, s: []const u8) Parts {
+        return .{ .f = f, .s = s };
     }
 
     /// Distance from the top of a line this tall to its baseline.
@@ -556,10 +622,22 @@ pub const Face = struct {
     pub fn draw(f: *Face, c: *Canvas, size: f32, x: f32, y: f32, color: Color, s: []const u8, clip: Rect) f32 {
         if (f.fonts.items.len == 0) return x;
         var pen = x;
+        var it = f.parts(s);
+        while (it.next()) |p| {
+            if (p.run) |r| {
+                f.others.?.draw(c, r, size, pen, y, color, clip);
+                pen += r.w * size;
+            } else pen = f.drawOwn(c, size, pen, y, color, p.s, clip);
+        }
+        return pen;
+    }
+    fn drawOwn(f: *Face, c: *Canvas, size: f32, x: f32, y: f32, color: Color, s: []const u8, clip: Rect) f32 {
+        var pen = x;
         var it = chars(s);
         if (!f.ligatures or s.len < 2) {
             while (it.next()) |cp| {
                 const i, const g = f.find(cp);
+                if (g == 0 and unseen(cp)) continue;
                 if (cp != ' ') f.one(c, i, g, size, pen, y, color, clip);
                 pen += f.fonts.items[i].advance(g) * size;
             }
@@ -572,6 +650,7 @@ pub const Face = struct {
         var font: usize = 0;
         while (it.next()) |cp| {
             const i, const g = f.find(cp);
+            if (g == 0 and unseen(cp)) continue;
             if (n == run_max or n > 0 and i != font) {
                 f.drawRun(c, font, glyphs[0..n], places[0..n], size, y, color, clip);
                 n = 0;
@@ -652,7 +731,7 @@ const Chars = struct {
     i: usize = 0,
     fn next(c: *Chars) ?u21 {
         if (c.i >= c.s.len) return null;
-        const d = @import("term.zig").decodeChar(c.s[c.i..]);
+        const d = @import("term.zig").decodeOne(c.s[c.i..]);
         c.i += d.len;
         return d.cp;
     }
