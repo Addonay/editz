@@ -94,8 +94,7 @@ pub fn pullBar(a: *App) void {
     const v = @round(@as(f64, b.max) * std.math.clamp(@as(f64, f), 0, 1));
     const n: usize = @intFromFloat(v);
     switch (b.id.of) {
-        .tree => a.row_top = n + 1,
-        .git => a.changes.top = n,
+        .tree, .git => _ = a.scrollList(@floatCast(v)),
         .run => {
             a.run.top = n;
             a.run.skip = 0;
@@ -163,7 +162,7 @@ pub const Glide = struct {
     /// Parts of a pixel, for what counts in whole ones.
     rest: f32 = 0,
 
-    const Of = enum { view, settings, settings_nav, choices, pick, keymap, hunt };
+    const Of = enum { view, settings, settings_nav, choices, pick, keymap, hunt, side };
 };
 
 /// Scroll by so many pixels, not at once but fast at first and then slower.
@@ -198,6 +197,7 @@ fn move(a: *App, of: Glide.Of, px: f32) bool {
         .choices => a.panel.menu_scroll += px,
         .keymap => a.keymap.y += px,
         .hunt => a.hunt.y += px,
+        .side => return a.slideList(px),
         .pick => a.pick.y = @max(a.pick.y + px, 0),
         .view => {
             const d = a.file() orelse return false;
@@ -261,11 +261,23 @@ fn settingsAt(a: *const App) Glide.Of {
     if (a.panel.menu != null) return .choices;
     return if (a.panel.nav_box.contains(a.mouse.x, a.mouse.y)) .settings_nav else .settings;
 }
+/// Whether that is something in the sidebar.
+fn onSide(a: *const App, act: ?Act) bool {
+    const x = act orelse return false;
+    return switch (x) {
+        .row, .side_head => true,
+        .bar => |b| b.of == .tree or b.of == .git,
+        .git => |g| a.side == .git and g != .view_row and g != .hunk and g != .branch,
+        .block => a.side == .git,
+        else => false,
+    };
+}
 /// What fingers on a touchpad move by pixels.
 fn smooth(a: *App, m: term.Mouse, act: ?Act) ?Glide.Of {
     if (!m.mods.none() or !a.g.ready(a)) return null;
     if (a.focus == .settings) return settingsAt(a);
     if (a.focus == .pick) return .pick;
+    if (a.changes.card == null and onSide(a, act)) return .side;
     const d = a.file() orelse return null;
     if (act) |x| if (x == .keys or x == .bar and x.bar.of == .keymap) return .keymap;
     if (act) |x| if (x == .hunt or x == .bar and x.bar.of == .hunt) return .hunt;
@@ -338,10 +350,6 @@ pub fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
         .row, .side_head, .git, .block, .tab, .item => if (x != .git or x.git != .view_row) return false,
         else => {},
     };
-    if (a.side == .git) if (act) |x| if (x == .git and x.git != .view_row and x.git != .branch or x == .block) {
-        changes.wheel(a, up);
-        return true;
-    };
     if (act) |x| if (x == .terminal or x == .bar and x.bar.of == .terminal) {
         if (!flat) terminal.wheel(a, if (x == .bar) x.bar.pane else x.terminal.on, up, m.mods);
         return !flat;
@@ -357,10 +365,11 @@ pub fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
         } else if (up) a.item -|= 3 else a.item = @min(a.item + 3, a.items.items.len -| 1);
         return true;
     }
-    if (act) |x| if (x == .row or x == .side_head) {
-        if (up) a.row_top -|= 3 else a.row_top += 3;
+    if (onSide(a, act)) {
+        const by = 3 * a.t.ch;
+        push(a, .side, if (up) -by else by, 60);
         return true;
-    };
+    }
     const d = a.file() orelse return false;
     const across = flat or m.mods.shift;
     if (d.view == .keymap or d.view == .search) {

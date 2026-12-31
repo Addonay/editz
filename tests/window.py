@@ -24,9 +24,15 @@ TRACE = '''        @memcpy(t.front, t.back);
             const w = &out.writer;
             try w.writeAll("\\x0c\\n");
             for (0..t.rows) |y| {
-                for (t.front[y * t.cols ..][0..t.cols]) |c| if (c.cp != 0) try w.printUnicodeCodepoint(c.cp);
+                for (t.front[y * t.cols ..][0..t.cols], 0..) |plain_cell, x| {
+                    const l = &t.list;
+                    const in = l.shown and x >= l.x and y >= l.y and x - @as(usize, @intCast(l.x)) < l.cols and y - @as(usize, @intCast(l.y)) + 1 < l.rows;
+                    const c = if (in) l.cells.items[(y - @as(usize, @intCast(l.y))) * l.cols + x - @as(usize, @intCast(l.x))] else plain_cell;
+                    if (c.cp != 0) try w.printUnicodeCodepoint(c.cp);
+                }
                 try w.writeByte('\\n');
             }
+            if (t.list.shown) try w.print("slip={d:.0}\\n", .{t.list.slip});
             for (a.views.items) |v| if (v.grid.open) for (0..@intCast(v.grid.rows)) |y| {
                 const n: usize = @intCast(v.grid.cols);
                 for (v.grid.cells.items[y * n ..][0..n]) |c| if (c.cp != 0) try w.printUnicodeCodepoint(c.cp);
@@ -149,7 +155,7 @@ class Harness(unittest.TestCase):
         self.prepare(settings)
         self.errors = open(home/"errors", "w+b")
         self.addCleanup(self.errors.close)
-        self.app = subprocess.Popen([self.exe, "--foreground", *([name] if text is not None else []), *args], cwd=home,
+        self.app = subprocess.Popen([self.exe, "--foreground", ".", *([name] if text is not None else []), *args], cwd=home,
                                     env=self.app_env, stderr=self.errors)
         self.addCleanup(self.stop)
         self.seen = 0

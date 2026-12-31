@@ -108,6 +108,7 @@ pub const Screen = struct {
 
     front: []Cell = &.{},
     back: []Cell = &.{},
+    list: List = .{},
     cursor: ?[2]i32 = null,
     /// Where typed text goes, for input methods.
     caret: ?canvas.Rect = null,
@@ -212,6 +213,7 @@ pub const Screen = struct {
         t.ctx.deinit();
         t.gpa.free(t.front);
         t.gpa.free(t.back);
+        t.list.cells.deinit(t.gpa);
         t.window.destroy();
         t.platform.deinit();
         // The X extension outlives the display.
@@ -239,6 +241,12 @@ pub const Screen = struct {
         t.text_px = size * t.scale;
         t.cw = @max(@round(size * t.scale * t.paint.advance), 4);
         t.ch = @max(@round(size * t.scale * 1.7), 8);
+    }
+
+    /// How large text in cells really is. Whole pixels in a cell make the
+    /// letters of a fixed width a little wider or narrower than asked for.
+    pub fn labelSize(t: *const Screen) f32 {
+        return if (t.paint.fixed) t.cw / t.paint.advance else t.text_px;
     }
 
     /// Milliseconds on a steady clock.
@@ -347,10 +355,50 @@ pub const Screen = struct {
 
     // ---- text ------------------------------------------------------------
 
+    /// Rows with cells of their own, in the sidebar, which can stand between
+    /// two rows of the window. That is how a list scrolls by pixels.
+    pub const List = struct {
+        cells: std.ArrayList(Cell) = .empty,
+        x: i32 = 0,
+        y: i32 = 0,
+        cols: usize = 0,
+        rows: usize = 0,
+        /// How many pixels of the first row are out of view.
+        slip: f32 = 0,
+        clip: canvas.Rect = canvas.everywhere,
+        /// There is one in this frame.
+        shown: bool = false,
+        /// What is written goes there now.
+        open: bool = false,
+        /// The cursor is in it.
+        cursor: bool = false,
+    };
+    /// Until `closeList`, cells are those of a list in place of the window's.
+    /// They keep their numbers, and there is one more row below.
+    pub fn openList(t: *Screen, x: i32, y: i32, cols: i32, rows: i32, slip: f32, clip: canvas.Rect) !void {
+        const l = &t.list;
+        const w: usize = @intCast(@max(cols, 0));
+        const h: usize = @intCast(@max(rows + 1, 0));
+        l.cells.clearRetainingCapacity();
+        try l.cells.appendNTimes(t.gpa, .{}, w * h);
+        l.* = .{ .cells = l.cells, .x = x, .y = y, .cols = w, .rows = h, .slip = @round(slip), .clip = clip, .shown = true, .open = true };
+    }
+    pub fn closeList(t: *Screen, cursor: bool) void {
+        t.list.open = false;
+        t.list.cursor = cursor;
+    }
+
     pub fn clear(t: *Screen) void {
         @memset(t.back, .{});
+        t.list.shown = false;
+        t.list.cursor = false;
     }
     pub fn cell(t: *Screen, x: i32, y: i32) ?*Cell {
+        if (t.list.open) {
+            const l = &t.list;
+            if (x < l.x or y < l.y or x - l.x >= l.cols or y - l.y >= l.rows) return null;
+            return &l.cells.items[@as(usize, @intCast(y - l.y)) * l.cols + @as(usize, @intCast(x - l.x))];
+        }
         if (x < 0 or y < 0 or x >= t.cols or y >= t.rows) return null;
         return &t.back[@as(usize, @intCast(y)) * t.cols + @as(usize, @intCast(x))];
     }
@@ -364,7 +412,7 @@ pub const Screen = struct {
     pub fn endFrame(t: *Screen, cursor: ?[2]i32) !void {
         @memcpy(t.front, t.back);
         t.cursor = cursor;
-        if (cursor) |c| t.caret = .{ .x = f(c[0]) * t.cw, .y = f(c[1]) * t.ch, .w = 1, .h = t.ch };
+        if (cursor) |c| t.caret = .{ .x = f(c[0]) * t.cw, .y = f(c[1]) * t.ch - t.slipped(), .w = 1, .h = t.ch };
         t.window.setTextInput(.{ .caret = if (t.caret) |c| .{
             .x = c.x / t.scale,
             .y = (c.y + t.top()) / t.scale,
@@ -489,6 +537,19 @@ pub const Screen = struct {
     // ---- input -----------------------------------------------------------
 
     /// Wait up to `wait` ms for input. Invalidates text from earlier events.
+    /// Something else that `poll` should not sleep through.
+    pub fn listen(t: *Screen, fd: i32) !void {
+        try t.platform.watchFd(fd);
+    }
+    pub fn unlisten(t: *Screen, fd: i32) void {
+        t.platform.unwatchFd(fd);
+    }
+    /// Somebody asked for this window. Without a token from what they used for
+    /// that, the desktop may only say that it is ready.
+    pub fn comeForward(t: *Screen, token: []const u8) void {
+        if (token.len > 0) t.window.activateWith(token) else t.window.activate();
+    }
+
     pub fn poll(t: *Screen, wait: i32) !void {
         if (t.watched != t.wake) {
             if (t.watched >= 0) t.platform.unwatchFd(t.watched);
@@ -597,7 +658,14 @@ pub const Screen = struct {
         const shown = t.pics.shown.items;
         var n: usize = 0;
         var written = false;
+        var listed = false;
         for (t.sheets.items) |s| {
+            // Under everything that opens over the sidebar.
+            if (s.z >= above_list and !listed) {
+                while (n < shown.len and shown[n].z < above_list) : (n += 1) try c.picture(&t.pics, shown[n], y0, k);
+                try t.listTexts(y0, k);
+                listed = true;
+            }
             if (s.z >= 0 and !written) {
                 while (n < shown.len and shown[n].z < 0) : (n += 1) try c.picture(&t.pics, shown[n], y0, k);
                 try t.texts(y0, k);
@@ -612,22 +680,47 @@ pub const Screen = struct {
                 },
             };
         }
+        if (!listed) try t.listTexts(y0, k);
         if (!written) try t.texts(y0, k);
         while (n < shown.len) : (n += 1) try c.picture(&t.pics, shown[n], y0, k);
     }
 
+    /// The depth of menus and dialogs.
+    const above_list = -10;
+
+    /// How far the row with the cursor is above its place.
+    fn slipped(t: *const Screen) f32 {
+        return if (t.list.shown and t.list.cursor) t.list.slip else 0;
+    }
+
+    fn listTexts(t: *Screen, y0: f32, k: f32) !void {
+        const l = &t.list;
+        if (!l.shown) return;
+        t.paint.resetClip();
+        try t.paint.keep(l.clip, y0, k);
+        defer t.paint.resetClip();
+        const at: ?[2]i32 = if (t.cursor) |at| if (l.cursor) .{ at[0] - l.x, at[1] - l.y } else null else null;
+        const x = try t.rowsOf(l.cells.items, l.cols, l.rows, f(l.x) * t.cw, f(l.y) * t.ch - l.slip, at, y0, k);
+        if (at != null) try t.drawCursor(x, y0, k);
+    }
     fn texts(t: *Screen, y0: f32, k: f32) !void {
+        t.paint.resetClip();
+        const at = if (t.list.shown and t.list.cursor) null else t.cursor;
+        const x = try t.rowsOf(t.front, t.cols, t.rows, 0, 0, at, y0, k);
+        if (at != null) try t.drawCursor(x, y0, k);
+    }
+
+    /// Draw cells whose first one is at (left, high), and tell where the
+    /// cursor is if that is not where its cell is.
+    fn rowsOf(t: *Screen, cells: []const Cell, cols: usize, rows: usize, left: f32, high: f32, cursor: ?[2]i32, y0: f32, k: f32) !?f32 {
         const c = &t.paint;
-        c.resetClip();
-        // Whole pixels in a cell make the letters of a fixed width a little
-        // wider or narrower.
-        const size = if (c.fixed) t.cw / t.paint.advance else t.text_px;
+        const size = t.labelSize();
         var cursor_x: ?f32 = null;
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(t.gpa);
-        for (0..t.rows) |y| {
-            const row = t.front[y * t.cols ..][0..t.cols];
-            const top_px = @round(f(y) * t.ch) + y0;
+        for (0..rows) |y| {
+            const row = cells[y * cols ..][0..cols];
+            const top_px = @round(high + f(y) * t.ch) + y0;
             var x: usize = 0;
             while (x < row.len) {
                 const first = row[x];
@@ -649,13 +742,13 @@ pub const Screen = struct {
                 if (plain(first)) while (x < row.len and plain(row[x]) and std.meta.eql(row[x].style, first.style)) : (x += 1) try add(t.gpa, &line, row[x]);
                 const s = first.style;
                 const face: scene.Face = if (s.italic) .italic else if (s.bold) .bold else .plain;
-                if (!c.fixed) if (t.cursor) |at| if (at[1] == y and at[0] > from and at[0] <= x) {
+                if (!c.fixed) if (cursor) |at| if (at[1] == y and at[0] > from and at[0] <= x) {
                     // The cursor is behind letters that are not as wide as cells.
                     var n: usize = 0;
                     for (row[from..@intCast(at[0])]) |q| n += if (q.cp == 0) 0 else std.unicode.utf8CodepointSequenceLength(q.cp) catch 0;
-                    cursor_x = f(from) * t.cw + try c.measure(line.items[0..@min(n, line.items.len)], size, face);
+                    cursor_x = left + f(from) * t.cw + try c.measure(line.items[0..@min(n, line.items.len)], size, face);
                 };
-                try c.draw(f(from) * t.cw * k, top_px * k, s.fg, line.items, .{
+                try c.draw((left + f(from) * t.cw) * k, top_px * k, s.fg, line.items, .{
                     // Emoji are wider than the two cells they have.
                     .size = (if (others.emoji(first.cp)) @min(size, 1.6 * t.cw) else size) * k,
                     .height = @floor(t.ch) * k,
@@ -664,16 +757,21 @@ pub const Screen = struct {
                 if (lined) {
                     const w = f(x - from) * t.cw * k;
                     const thick = @max(@round(size / 14), 1) * k;
-                    if (s.underline or s.curl != null) try c.rect(f(from) * t.cw * k, (top_px + @round(t.ch * 0.84)) * k, w, thick, s.curl orelse s.fg);
-                    if (s.strike) try c.rect(f(from) * t.cw * k, (top_px + @round(t.ch * 0.52)) * k, w, thick, s.fg);
+                    if (s.underline or s.curl != null) try c.rect((left + f(from) * t.cw) * k, (top_px + @round(t.ch * 0.84)) * k, w, thick, s.curl orelse s.fg);
+                    if (s.strike) try c.rect((left + f(from) * t.cw) * k, (top_px + @round(t.ch * 0.52)) * k, w, thick, s.fg);
                 }
             }
         }
+        return cursor_x;
+    }
+    fn drawCursor(t: *Screen, cursor_x: ?f32, y0: f32, k: f32) !void {
+        const c = &t.paint;
+        const size = t.labelSize();
         const at = t.cursor orelse return;
         t.drawn_blink = t.blinkOn();
         if (!t.drawn_blink) return;
         const thick = @max(@round(size / 9), 1);
-        const px: canvas.Rect = .{ .x = cursor_x orelse f(at[0]) * t.cw, .y = @round(f(at[1]) * t.ch) + y0, .w = t.cw, .h = @floor(t.ch) };
+        const px: canvas.Rect = .{ .x = cursor_x orelse f(at[0]) * t.cw, .y = @round(f(at[1]) * t.ch - t.slipped()) + y0, .w = t.cw, .h = @floor(t.ch) };
         const r: canvas.Rect = switch (t.cursor_shape) {
             1, 2 => px,
             3, 4 => .{ .x = px.x, .y = px.bottom() - 2 * thick, .w = px.w, .h = thick },

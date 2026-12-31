@@ -201,13 +201,13 @@ class Update(Harness):
         self.start("x")  # For its folders.
         leader, follower = pty.openpty()
         began = time.monotonic()
-        done = subprocess.run([self.exe, "a.txt"], cwd=self.home, env=self.app_env, stdin=follower, stdout=follower, stderr=follower, timeout=10)
+        done = subprocess.run([self.exe, "-n", "a.txt"], cwd=self.home, env=self.app_env, stdin=follower, stdout=follower, stderr=follower, timeout=10)
         os.close(follower)
         self.assertEqual(done.returncode, 0)
         self.assertLess(time.monotonic() - began, 2)
         end = time.monotonic() + 8
         while True:
-            others = [int(p) for p in subprocess.run(["pgrep", "-f", f"^{self.exe} --wait a.txt"], stdout=subprocess.PIPE, text=True).stdout.split()]
+            others = [int(p) for p in subprocess.run(["pgrep", "-f", f"^{self.exe} --wait -n a.txt"], stdout=subprocess.PIPE, text=True).stdout.split()]
             if others:
                 break
             self.assertLess(time.monotonic(), end)

@@ -5,6 +5,8 @@ const ui = @import("ui/ui.zig");
 const window = @import("ui/window.zig");
 const log = @import("log.zig");
 const update = @import("update.zig");
+const calls = @import("ui/calls.zig");
+const files = @import("project/files.zig");
 
 pub const std_options: std.Options = .{ .logFn = log.write, .log_level = .debug };
 pub const panic = std.debug.FullPanic(log.panic);
@@ -15,8 +17,13 @@ const help =
     \\A code editor in a window of its own. Without a folder it works in the
     \\current one.
     \\
+    \\Files open in the window that is there already, and its project stays. When
+    \\there is none they get one of their own, with the sidebar hidden.
+    \\
     \\Started in a terminal it opens its window and gives the terminal back.
     \\
+    \\  -e, --existing  Open a folder in the window that is there, too
+    \\  -n, --new       Open a new window in any case
     \\  -w, --wait      Come back once the window is closed, as git wants it
     \\  -f, --foreground
     \\                  The same, and show the log here
@@ -30,7 +37,7 @@ const help =
     \\
 ;
 
-const Target = struct { path: []const u8, line: usize, col: usize = 0 };
+const Target = calls.Target;
 
 /// `name:12` and `name:12:5`, unless a file is really called that.
 fn target(io: Io, arg: []const u8) Target {
@@ -73,6 +80,8 @@ fn run(init: std.process.Init) !?[]const []const u8 {
     var targets: std.ArrayList(Target) = .empty;
     var options = true;
     var smoke = false;
+    var lone = false;
+    var where: enum { usual, existing, new } = .usual;
     var stay: enum { no, wait, foreground } = .no;
     // What was open in the one that this takes the place of.
     var session: ?struct { path: []const u8, whole: bool } = null;
@@ -84,6 +93,9 @@ fn run(init: std.process.Init) !?[]const []const u8 {
             else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return say(io, help) //
             else if (std.mem.eql(u8, arg, "--smoke")) smoke = true //
             else if (std.mem.eql(u8, arg, "--version")) return say(io, "editz " ++ update.version ++ "\n") //
+            else if (std.mem.eql(u8, arg, "-e") or std.mem.eql(u8, arg, "--existing")) where = .existing //
+            else if (std.mem.eql(u8, arg, "-n") or std.mem.eql(u8, arg, "--new")) where = .new //
+            else if (std.mem.eql(u8, arg, "--lone")) lone = true //
             else if (std.mem.eql(u8, arg, "-w") or std.mem.eql(u8, arg, "--wait")) stay = .wait //
             else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--foreground")) stay = .foreground //
             else if ((std.mem.eql(u8, arg, "--reload") or std.mem.eql(u8, arg, "--reload-files")) and i + 1 < args.len) {
@@ -108,23 +120,29 @@ fn run(init: std.process.Init) !?[]const []const u8 {
         const dir = if (cwd.statFile(io, full, .{})) |st| st.kind == .directory else |_| false;
         if (dir) root = full else try targets.append(arena, .{ .path = full, .line = t.line, .col = t.col });
     }
+    const home = env.get("HOME") orelse "";
+    const state: ?[]const u8 = if (env.get("XDG_STATE_HOME")) |d|
+        try std.fs.path.join(arena, &.{ d, "editz-gui" })
+    else if (home.len > 0)
+        try std.fs.path.join(arena, &.{ home, ".local/state/editz-gui" })
+    else
+        null;
+    // One that is waited for has to be a window of its own.
+    if (stay == .no and !smoke and where != .new and (where == .existing or root != null or targets.items.len > 0)) if (state) |d| {
+        const token = env.get("XDG_ACTIVATION_TOKEN") orelse env.get("DESKTOP_STARTUP_ID") orelse "";
+        if (calls.send(io, arena, d, .{ .root = root, .files = targets.items, .token = token }, if (where == .existing or root == null) .any else .same)) return null;
+    };
     if (stay == .no and !smoke and inTerminal(io) and (env.get("WAYLAND_DISPLAY") orelse env.get("DISPLAY")) != null) {
         if (window.open(io, arena, try std.mem.concat(arena, []const u8, &.{ &.{"--wait"}, args }))) return null else |_| {} // then it stays
     }
     log.echo = stay == .foreground;
-    const files = @import("project/files.zig");
-    // A file from elsewhere brings its own folder along.
-    if (root == null and targets.items.len > 0 and files.relative(here, targets.items[0].path) == null) root = std.fs.path.dirname(targets.items[0].path);
-
-    const state: ?[]const u8 = if (env.get("XDG_STATE_HOME")) |d|
-        try std.fs.path.join(arena, &.{ d, "editz-gui" })
-    else if (env.get("HOME")) |h|
-        try std.fs.path.join(arena, &.{ h, ".local/state/editz-gui" })
-    else
-        null;
+    if (root == null and targets.items.len > 0) {
+        lone = true;
+        root = folderOf(io, targets.items[0].path, here, home);
+    }
     if (state) |d| log.open(io, d, env.get("EDITZ_LOG"));
     // An app that is started from the desktop is in the home folder.
-    if (root == null and targets.items.len == 0 and (std.mem.eql(u8, here, "/") or std.mem.eql(u8, here, env.get("HOME") orelse "")))
+    if (root == null and targets.items.len == 0 and nowhere(here, home))
         if (state) |d| {
             root = window.latest(io, arena, d);
         };
@@ -152,10 +170,9 @@ fn run(init: std.process.Init) !?[]const []const u8 {
     var app = ui.App.init(io, init.gpa, t, env, root orelse here, state, config) catch |e| return broken("the editor", e);
     defer app.deinit();
     try t.attach(&app);
-    for (targets.items) |x| {
-        try app.openAt(x.path, x.line);
-        if (x.col > 1 and app.goto_line == null) if (app.doc()) |d| if (d.view == .text) d.select(.at(d.posAt(d.buf.lineOf(d.main().head), x.col - 1)));
-    }
+    if (lone) app.alone();
+    if (!smoke) app.calls.begin(&app);
+    try calls.openAll(&app, targets.items);
     if (targets.items.len > 1) app.p.front = 0;
     if (session) |s| try app.unpack(s.path, s.whole) //
     else if (targets.items.len == 0) try app.restore();
@@ -185,6 +202,24 @@ fn run(init: std.process.Init) !?[]const []const u8 {
 fn say(io: Io, text: []const u8) !?[]const []const u8 {
     try Io.File.stdout().writeStreamingAll(io, text);
     return null;
+}
+/// Not a project, but where programs start that were not told where to.
+fn nowhere(dir: []const u8, home: []const u8) bool {
+    return std.mem.eql(u8, dir, "/") or std.mem.eql(u8, dir, home);
+}
+/// Where to look around for a file that was opened alone: the current folder,
+/// the repository that it is in, or its own folder.
+fn folderOf(io: Io, path: []const u8, here: []const u8, home: []const u8) ?[]const u8 {
+    if (!nowhere(here, home) and files.relative(here, path) != null) return here;
+    const own = std.fs.path.dirname(path) orelse return null;
+    var dir = own;
+    while (!nowhere(dir, home)) {
+        var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const git = std.fmt.bufPrint(&buf, "{s}/.git", .{dir}) catch break;
+        if (Io.Dir.cwd().access(io, git, .{})) |_| return dir else |_| {}
+        dir = std.fs.path.dirname(dir) orelse break;
+    }
+    return own;
 }
 fn inTerminal(io: Io) bool {
     for ([_]Io.File{ .stdin(), .stdout(), .stderr() }) |f| if (f.isTty(io) catch false) return true;

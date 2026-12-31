@@ -20,11 +20,13 @@ const Box = ui.Box;
 const Color = canvas.Color;
 const key = term.key;
 
-pub const Act = union(enum) { files, git, row: usize, check: usize, commit, message, branch, sync, view_row: usize, amend, card, see_commit, copy_commit, unshallow };
+pub const Act = union(enum) { files, git, row: usize, check: usize, commit, message, branch, sync, view_row: usize, hunk: usize, amend, card, see_commit, copy_commit, unshallow };
 
 pub const State = struct {
     row: usize = 0,
     top: usize = 0,
+    /// How many pixels of that row are out of view.
+    slip: f32 = 0,
     /// How many rows there are, and how many of them fit.
     seen: [2]usize = .{ 0, 0 },
     saw: bool = true,
@@ -310,6 +312,20 @@ pub fn command(a: *App, c: ui.Cmd) !bool {
             try a.git.start(.{ .kind = .stashes }, &.{ "stash", "list", "-z", "--format=%gd%x00%ct%x00%gs" });
         },
         .next_change, .prev_change => if (a.file()) |d| step(a, d, c == .next_change),
+        .toggle_change => if (a.file()) |d| {
+            const f = try known(a, d) orelse {
+                a.say(false, "Git does not follow this file", .{});
+                return true;
+            };
+            if (d.view == .text) if (hunkAt(f, d.buf.lineOf(d.main().head))) |h| {
+                try toggle(a, d, h.a0);
+            } else a.say(false, "No change on this line", .{});
+        },
+        .toggle_changes => if (a.file()) |d| if (d.view == .text) if (try known(a, d)) |f| {
+            const all = f.hunks.items.len > d.opened.items.len;
+            d.opened.clearRetainingCapacity();
+            if (all) for (f.hunks.items) |h| try d.opened.append(d.gpa, .{ h.a0, h.a1 });
+        },
         .undo_change => if (a.file()) |d| try undo(a, d),
         else => return false,
     }
@@ -388,10 +404,7 @@ fn undo(a: *App, d: *Doc) !void {
     const f = try known(a, d) orelse return a.say(false, "Git does not follow this file", .{});
     const base = f.base orelse return a.say(false, "This file has not been committed yet", .{});
     const line = d.buf.lineOf(d.main().head);
-    for (f.hunks.items) |h| {
-        // Removed lines belong to the line below them, and to the one above.
-        const near = if (h.b0 == h.b1) line == h.b0 or line + 1 == h.b0 else line >= h.b0 and line < h.b1;
-        if (!near) continue;
+    if (hunkAt(f, line)) |h| {
         const n = d.buf.lineCount();
         const lo = if (h.b0 >= n) d.buf.len() else d.buf.lineStart(h.b0);
         const hi = if (h.b1 >= n) d.buf.len() else d.buf.lineStart(h.b1);
@@ -399,6 +412,15 @@ fn undo(a: *App, d: *Doc) !void {
         return a.say(false, "Change undone; Undo brings it back", .{});
     }
     a.say(false, "No change on this line", .{});
+}
+
+/// The change that a line is part of.
+fn hunkAt(f: *const git.File, line: usize) ?git.Hunk {
+    for (f.hunks.items) |h| {
+        // Removed lines belong to the line below them, and to the one above.
+        if (if (h.b0 == h.b1) line == h.b0 or line + 1 == h.b0 else line >= h.b0 and line < h.b1) return h;
+    }
+    return null;
 }
 
 fn full(a: *App, e: git.Entry) []const u8 {
@@ -681,6 +703,10 @@ pub fn click(a: *App, x: Act, right: bool) !void {
                 .file => |f| try stage(a, f),
             }
         },
+        .hunk => |at| if (a.doc()) |d| {
+            a.focus = .code;
+            try toggle(a, d, at);
+        },
         .commit => try commit(a),
         .amend => try startAmend(a),
         .card => {},
@@ -774,10 +800,6 @@ pub fn typed(a: *App, s: []const u8) !void {
     }
 }
 
-pub fn wheel(a: *App, up: bool) void {
-    if (up) a.changes.top -|= 3 else a.changes.top += 3;
-}
-
 // ---- the panel -------------------------------------------------------------
 
 fn syncOf(a: *const App) ui.Cmd {
@@ -837,14 +859,22 @@ pub fn draw(a: *App, list: Box) void {
     const rows = rowsOf(a);
     st.row = @min(st.row, rows.len -| 1);
     if (!st.saw) {
-        if (st.row < st.top) st.top = st.row;
-        if (st.row >= st.top + h) st.top = st.row + 1 - h;
+        if (st.row <= st.top) {
+            st.top = st.row;
+            st.slip = 0;
+        }
+        if (st.row >= st.top + h) {
+            st.top = st.row + 1 - h;
+            st.slip = 0;
+        }
         st.saw = true;
     }
+    if (st.top >= rows.len -| h) st.slip = 0;
     st.top = @min(st.top, rows.len -| h);
     st.seen = .{ rows.len, h };
     if (rows.len == 0) _ = a.put(x, list.y, w, f.faint, "Nothing has changed");
-    for (st.top..@min(rows.len, st.top + h), 0..) |i, n| {
+    a.openList(.{ .x = list.x, .y = list.y, .w = list.w, .h = @intCast(h) }, st.slip);
+    for (st.top..@min(rows.len, st.top + h + 1), 0..) |i, n| {
         const line: Box = .{ .x = list.x, .y = list.y + @as(i32, @intCast(n)), .w = list.w, .h = 1 };
         const p = a.toEdge(line);
         const pill = p;
@@ -892,6 +922,7 @@ pub fn draw(a: *App, list: Box) void {
             },
         }
     }
+    a.closeList();
     if (list.h < foot + 1) return;
     // Branch and what to do with the other side.
     const by = bottom - 4;
@@ -961,7 +992,230 @@ pub fn drawBranch(a: *App, x: i32, y: i32) i32 {
 
 // ---- beside the text -------------------------------------------------------
 
-/// Bars at the left edge beside new and changed lines.
+fn touches(h: git.Hunk, o: [2]usize) bool {
+    // At least one line that stayed the same is between two changes.
+    return h.a0 <= o[1] and h.a1 >= o[0];
+}
+/// Show the committed text of a change in place, or put it away.
+fn toggle(a: *App, d: *Doc, at: usize) !void {
+    const f = try known(a, d) orelse return;
+    const h = for (f.hunks.items) |h| {
+        if (h.a0 == at) break h;
+    } else return;
+    var n: usize = 0;
+    for (d.opened.items) |o| if (!touches(h, o)) {
+        d.opened.items[n] = o;
+        n += 1;
+    };
+    const was = n < d.opened.items.len;
+    d.opened.items.len = n;
+    if (!was) try d.opened.append(d.gpa, .{ h.a0, h.a1 });
+}
+
+/// How many rows a committed line takes.
+fn heightOf(d: *const Doc, s: []const u8) usize {
+    if (d.wrap == 0) return 1;
+    var col: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = term.decodeChar(s[i..]);
+        col += d.advanceOf(c, col);
+        i += c.len;
+    }
+    return @max(std.math.divCeil(usize, col, d.wrap) catch 1, 1);
+}
+
+/// Make room for the committed text of the changes that are open.
+pub fn lay(a: *App, d: *Doc) void {
+    d.ghosts.clearRetainingCapacity();
+    if (d.opened.items.len == 0 or !a.set.git) return;
+    const f = (known(a, d) catch null) orelse return;
+    const base = f.base orelse return;
+    const al = a.frame.allocator();
+    var open_now: std.ArrayList([2]usize) = .empty;
+    for (f.hunks.items, 0..) |h, i| {
+        for (d.opened.items) |o| {
+            if (touches(h, o)) break;
+        } else continue;
+        open_now.append(al, .{ h.a0, h.a1 }) catch return;
+        var it = std.mem.splitScalar(u8, base[lineAt(base, h.a0)..], '\n');
+        var n: usize = 0;
+        for (h.a0..h.a1) |_| n += heightOf(d, std.mem.trimEnd(u8, it.next() orelse break, "\r"));
+        d.ghosts.append(d.gpa, .{ .line = @min(h.b0, d.buf.lineCount() - 1), .rows = n, .hunk = i }) catch return;
+    }
+    // As edits leave them, so that a change stays open while it grows.
+    d.opened.clearRetainingCapacity();
+    d.opened.appendSlice(d.gpa, open_now.items) catch {};
+}
+
+/// The open change that a line of the text belongs to.
+pub fn openAt(a: *App, d: *const Doc, line: usize) ?git.Hunk {
+    if (d.ghosts.items.len == 0) return null;
+    const f = a.git.files.get(d.uid) orelse return null;
+    for (d.ghosts.items) |g| if (g.hunk < f.hunks.items.len) {
+        const h = f.hunks.items[g.hunk];
+        if (line >= h.b0 and line < h.b1) return h;
+    };
+    return null;
+}
+
+fn tint(a: *const App, ink: Color, much: f32) Color {
+    return if (a.th.glass) ink.alpha(much) else a.th.bg.mix(ink, much);
+}
+const row_tint = 0.15;
+const word_tint = 0.28;
+
+/// The bar beside an open change, or one under the mouse, is wide.
+fn wideBar(a: *App, x: i32, y: i32, h: i32) canvas.Rect {
+    var r = a.px(.{ .x = x, .y = y, .w = 1, .h = h });
+    r.w = @round(r.w * 0.75);
+    return r;
+}
+
+/// The committed text above the line of `p`, in a box as wide as the view.
+/// `x0` is where text begins and `w` how much of it there is room for.
+pub fn drawOld(a: *App, d: *Doc, p: @import("../text/rows.zig").Piece, b: Box, x0: i32, w: i32) void {
+    const f = a.git.files.get(d.uid) orelse return;
+    const base = f.base orelse return;
+    const g = for (d.ghosts.items) |g| {
+        if (g.line == p.line) break g;
+    } else return;
+    if (g.hunk >= f.hunks.items.len) return;
+    const h = f.hunks.items[g.hunk];
+    const on_bar: ui.Act = .{ .git = .{ .hunk = h.a0 } };
+    const ink = if (h.b0 == h.b1) a.th.tree.deleted else a.th.tree.modified;
+    var state = d.stateAt(p.line);
+    var y = b.y + @as(i32, @intCast(p.y - p.over)) - @as(i32, @intCast(d.skip));
+    const from = @max(y, b.y);
+    const to = @min(y + @as(i32, @intCast(p.over)), b.y + b.h);
+    if (to <= from) return;
+    if (a.t.graphics) a.shape(.guides, wideBar(a, b.x, from, to - from), @splat(0), ink) else for (@intCast(from)..@intCast(to)) |r| {
+        _ = a.put(b.x, @intCast(r), 1, ink, "▎");
+    }
+    var row = a.px(.{ .x = b.x, .y = from, .w = 1, .h = to - from });
+    row.w = a.px(.{ .x = b.x, .y = from, .w = x0 - b.x + w, .h = 1 }).w;
+    a.shape(.under, row, @splat(0), tint(a, a.th.tree.deleted, row_tint));
+    if (!a.passive) a.hit(.{ .x = b.x, .y = from, .w = 1, .h = to - from }, on_bar);
+
+    const kinds = a.frame.allocator().alloc(syntax.Kind, doc_mod.lex_limit) catch return;
+    var it = std.mem.splitScalar(u8, base[lineAt(base, h.a0)..], '\n');
+    for (h.a0..h.a1) |l| {
+        if (y >= b.y + b.h) break;
+        const s = std.mem.trimEnd(u8, it.next() orelse break, "\r");
+        const n = heightOf(d, s);
+        for (0..n) |i| {
+            if (y >= b.y and y < b.y + b.h) {
+                const left = if (d.wrap > 0) i * d.wrap else d.left;
+                _ = drawSource(a, .{ .x = x0, .y = y, .w = if (d.wrap > 0) @min(w, @as(i32, @intCast(d.wrap))) else w, .h = 1 }, d.lang, state, s, d.indent, left, 0, 0);
+                if (n == 1) if (counterpart(d, h, l, a.frame.allocator())) |new| for (words(a.frame.allocator(), s, new)[0]) |x| {
+                    const lo = @max(@as(i32, @intCast(columns(d, s[0..x[0]]))) - @as(i32, @intCast(left)), 0);
+                    const hi = @min(@as(i32, @intCast(columns(d, s[0..x[1]]))) - @as(i32, @intCast(left)), w);
+                    if (hi > lo) a.shape(.under, a.px(.{ .x = x0 + lo, .y = y, .w = hi - lo, .h = 1 }), @splat(0), tint(a, a.th.tree.deleted, word_tint));
+                };
+            }
+            y += 1;
+        }
+        if (s.len < doc_mod.lex_limit) state = syntax.line(d.lang, state, s, kinds);
+    }
+}
+fn columns(d: *const Doc, s: []const u8) usize {
+    var col: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = term.decodeChar(s[i..]);
+        col += d.advanceOf(c, col);
+        i += c.len;
+    }
+    return col;
+}
+/// The new text of a committed line, if as many came as went.
+fn counterpart(d: *const Doc, h: git.Hunk, l: usize, al: Allocator) ?[]const u8 {
+    if (h.a1 - h.a0 != h.b1 - h.b0) return null;
+    const line = h.b0 + l - h.a0;
+    if (line >= d.buf.lineCount()) return null;
+    return d.lineHead(line, al.alloc(u8, doc_mod.lex_limit) catch return null);
+}
+
+/// The new lines of open changes, in their colour.
+pub fn drawNew(a: *App, d: *Doc, lines: []const App.Line, x: i32, x0: i32, y0: i32, width: usize) void {
+    if (d.ghosts.items.len == 0) return;
+    const f = a.git.files.get(d.uid) orelse return;
+    const base = f.base orelse return;
+    const al = a.frame.allocator();
+    for (lines) |l| {
+        const h = openAt(a, d, l.p.line) orelse continue;
+        const r = a.px(.{ .x = x, .y = y0 + l.y, .w = x0 - x + @as(i32, @intCast(width)), .h = 1 });
+        a.shape(.under, r, @splat(0), tint(a, a.th.tree.created, row_tint));
+        if (h.a1 - h.a0 != h.b1 - h.b0 or l.from != l.start) continue;
+        const old = std.mem.sliceTo(base[lineAt(base, h.a0 + l.p.line - h.b0)..], '\n');
+        for (words(al, std.mem.trimEnd(u8, old, "\r"), l.text)[1]) |w| {
+            if (a.span(d, l, l.start + w[0], l.start + w[1], x0, y0, width)) |s| a.shape(.under, s, @splat(0), tint(a, a.th.tree.created, word_tint));
+        }
+    }
+}
+
+/// The parts of a line that went and those that came. None when the two have
+/// too little in common for that to say anything.
+fn words(al: Allocator, old: []const u8, new: []const u8) [2][]const [2]usize {
+    const none: [2][]const [2]usize = .{ &.{}, &.{} };
+    if (old.len > doc_mod.lex_limit or new.len > doc_mod.lex_limit) return none;
+    const x = pieces(al, old) catch return none;
+    const y = pieces(al, new) catch return none;
+    var list: std.ArrayList(git.Hunk) = .empty;
+    git.diff(al, x.hash, y.hash, &list) catch return none;
+    var gone: std.ArrayList([2]usize) = .empty;
+    var came: std.ArrayList([2]usize) = .empty;
+    var left = std.mem.trim(u8, old, " \t").len;
+    for (list.items) |h| {
+        if (h.a1 > h.a0) {
+            gone.append(al, .{ x.at[h.a0], x.at[h.a1] }) catch return none;
+            left -|= x.at[h.a1] - x.at[h.a0];
+        }
+        if (h.b1 > h.b0) came.append(al, .{ y.at[h.b0], y.at[h.b1] }) catch return none;
+    }
+    return if (left == 0) none else .{ gone.items, came.items };
+}
+/// Words, blanks and single signs: where each begins, with the end, and a hash.
+fn pieces(al: Allocator, s: []const u8) !struct { at: []const usize, hash: []const u64 } {
+    var at: std.ArrayList(usize) = .empty;
+    var hash: std.ArrayList(u64) = .empty;
+    const Sort = enum { word, blank, sign };
+    const sort = struct {
+        fn of(c: u8) Sort {
+            return if (std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80) .word else if (c == ' ' or c == '\t') .blank else .sign;
+        }
+    }.of;
+    var i: usize = 0;
+    while (i < s.len) {
+        const from = i;
+        i += 1;
+        if (sort(s[from]) != .sign) while (i < s.len and sort(s[i]) == sort(s[from])) {
+            i += 1;
+        };
+        try at.append(al, from);
+        try hash.append(al, std.hash.Wyhash.hash(0, s[from..i]));
+    }
+    try at.append(al, s.len);
+    return .{ .at = at.items, .hash = hash.items };
+}
+
+test words {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const old = "key.up => if (n > 0) {";
+    const new = "key.up => if (try recall(a)) return else if (n > 0) {";
+    const got = words(arena.allocator(), old, new);
+    try t.expectEqual(0, got[0].len);
+    var size: usize = 0;
+    for (got[1]) |x| size += x[1] - x[0];
+    try t.expectEqual(new.len - old.len, size);
+    // Nothing in common: the whole line is new, which its colour says already.
+    try t.expectEqual(0, words(arena.allocator(), "abc", "xyz")[1].len);
+}
+
+/// Bars at the left edge beside new and changed lines. A click on one shows
+/// what was there before.
 pub fn drawMarks(a: *App, d: *Doc, lines: []const App.Line, x: i32, y0: i32) void {
     if (!a.set.git or !a.set.git_marks) return;
     const f = a.git.files.get(d.uid) orelse return;
@@ -977,16 +1231,29 @@ pub fn drawMarks(a: *App, d: *Doc, lines: []const App.Line, x: i32, y0: i32) voi
         const h = hunks[next];
         if (h.b0 > l.p.line) continue;
         const y = y0 + l.y;
+        const on_bar: ui.Act = .{ .git = .{ .hunk = h.a0 } };
+        const wide = a.hovered(on_bar) or openAt(a, d, l.p.line) != null;
         if (h.b0 == h.b1) {
             // Removed lines leave a short stroke between two lines.
-            if (!l.p.first) continue;
+            if (!l.p.first or l.p.over > 0) continue;
+            if (!a.passive) {
+                var at = a.px(.{ .x = x, .y = y, .w = 1, .h = 1 });
+                at.y -= @round(at.h / 2);
+                a.hitRect(at, on_bar);
+            }
             const r = a.px(.{ .x = x, .y = y, .w = 2, .h = 1 });
-            if (a.t.graphics) a.shape(.guides, .{ .x = r.x + a.p.text.cw * 0.2, .y = @max(r.y - k, 0), .w = a.p.text.cw * 1.1, .h = 2 * k }, @splat(k), a.th.tree.deleted) else _ = a.put(x, y, 1, a.th.tree.deleted, "▔");
+            const thick = 2 * k * @as(f32, if (wide) 2 else 1);
+            if (a.t.graphics) a.shape(.guides, .{ .x = r.x + a.p.text.cw * 0.2, .y = @max(r.y - thick / 2, 0), .w = a.p.text.cw * 1.1, .h = thick }, @splat(k), a.th.tree.deleted) else _ = a.put(x, y, 1, a.th.tree.deleted, "▔");
             continue;
         }
         const ink = if (h.a0 == h.a1) a.th.tree.created else a.th.tree.modified;
+        if (!a.passive) a.hit(.{ .x = x, .y = y, .w = 1, .h = 1 }, on_bar);
         if (!a.t.graphics) {
             _ = a.put(x, y, 1, ink, "▎");
+            continue;
+        }
+        if (wide) {
+            a.shape(.guides, wideBar(a, x, y, 1), @splat(0), ink);
             continue;
         }
         const r = a.px(.{ .x = x, .y = y, .w = 1, .h = 1 });

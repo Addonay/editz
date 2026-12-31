@@ -125,6 +125,10 @@ pub const Doc = struct {
     skip: usize = 0,
     /// Hidden blocks, in order; one can be inside another.
     folds: std.ArrayList(rows.Fold) = .empty,
+    /// Changes whose committed text is shown, by its lines there, and the rows
+    /// that this takes; see `lay` in git/changes.zig.
+    opened: std.ArrayList([2]usize) = .empty,
+    ghosts: std.ArrayList(rows.Ghost) = .empty,
     /// Lines go on below when they are wider than this; 0 for never.
     wrap: usize = 0,
     /// The reader's own choice about that.
@@ -413,6 +417,8 @@ pub const Doc = struct {
         d.redos.deinit(gpa);
         d.sels.deinit(gpa);
         d.folds.deinit(gpa);
+        d.opened.deinit(gpa);
+        d.ghosts.deinit(gpa);
         d.starts.list.deinit(gpa);
         d.states.deinit(gpa);
         d.hints.deinit(gpa);

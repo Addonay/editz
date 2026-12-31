@@ -14,10 +14,14 @@ const Rect = canvas.Rect;
 const Color = canvas.Color;
 const Page = settings.Page;
 
-/// Text size in pixels.
+/// Text size in pixels: the one that the sidebar and the tabs have.
 pub fn textSize(a: *const App) f32 {
-    if (a.set.ui_size > 0) return @as(f32, @floatFromInt(std.math.clamp(a.set.ui_size, 9, 48))) * a.t.scale;
-    return @max(@round(a.t.ch * 0.58), 11);
+    return a.t.labelSize();
+}
+/// What one pixel is of a design whose text has 93 % of 16 px, as the lists
+/// and the settings have it. Their text is as large as any other then.
+pub fn panelUnit(a: *const App) f32 {
+    return textSize(a) / 0.93 / 16;
 }
 /// What one pixel of a design for 16 px text is here.
 pub fn unit(a: *const App) f32 {
@@ -44,9 +48,9 @@ const Look = struct {
         return .{
             .a = a,
             .g = &a.g,
-            .u = unit(a),
-            .size = @round(textSize(a) * 0.93),
-            .small = textSize(a) * 0.8,
+            .u = panelUnit(a),
+            .size = textSize(a),
+            .small = 16 * panelUnit(a) * 0.8,
             .pop = f.bg,
             .fg = f.fg.mix(if (f.dark) .hex(0xffffff) else .hex(0), 0.35),
             .dim = f.bg.mix(f.fg, 0.75),

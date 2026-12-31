@@ -24,7 +24,7 @@ pub fn shape(a: *App, l: LayerName, r: Rect, radii: [4]f32, color: Color) void {
 }
 
 pub fn px(a: *const App, b: Box) Rect {
-    const m: Metrics = if (a.in_grid) a.p.text else .{ .cw = a.t.cw, .ch = a.t.ch };
+    const m: Metrics = if (a.in_grid) a.p.text else .{ .y = if (a.t.list.open) -a.t.list.slip else 0, .cw = a.t.cw, .ch = a.t.ch };
     return .{
         .x = m.x + @as(f32, @floatFromInt(b.x)) * m.cw,
         .y = m.y + @as(f32, @floatFromInt(b.y)) * m.ch,
@@ -59,9 +59,9 @@ pub fn hitRect(a: *App, whole: Rect, act: Act) void {
     var r = whole;
     // The first row of a scrolled view is partly behind the tabs, which are
     // what a click there is for.
-    if (a.in_grid) {
+    if (a.in_grid or a.t.list.open) {
         r.y = @max(r.y, a.bounds.y);
-        r.h = whole.bottom() - r.y;
+        r.h = (if (a.t.list.open) @min(whole.bottom(), a.bounds.bottom()) else whole.bottom()) - r.y;
         if (r.h <= 0) return;
     }
     a.hits.append(a.gpa, .{ .r = r, .act = act, .pane = a.drawing }) catch {};

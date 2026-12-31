@@ -527,6 +527,8 @@ pub const Store = struct {
     /// What the file holds.
     saved: Settings = .{},
     stamp: ?i96 = null,
+    /// The sidebar of this window goes its own way: this is what the file has.
+    side_kept: ?bool = null,
     /// Something besides `Settings` changed.
     touched: bool = false,
     /// The file is not valid, so it must not be overwritten.
@@ -553,8 +555,13 @@ pub const Store = struct {
         const json = try Io.Dir.cwd().readFileAlloc(s.io, s.path.?, s.gpa, .limited(1 << 20));
         defer s.gpa.free(json);
         s.broken = true;
+        const side = set.side_open;
         try s.read(json, set);
         s.broken = false;
+        if (s.side_kept != null) {
+            s.side_kept = set.side_open;
+            set.side_open = side;
+        }
         s.saved = set.*;
         s.touched = false;
         return true;
@@ -749,6 +756,25 @@ pub const Store = struct {
         try w.writeByte('\n');
     }
 
+    fn forFile(s: *const Store, set: Settings) Settings {
+        var out = set;
+        if (s.side_kept) |x| out.side_open = x;
+        return out;
+    }
+    /// Hide the sidebar in this window only, whatever the settings say.
+    pub fn hideSide(s: *Store, set: *Settings) void {
+        if (s.side_kept == null) s.side_kept = set.side_open;
+        set.side_open = false;
+        s.saved.side_open = false;
+    }
+    /// The settings count again.
+    pub fn showSide(s: *Store, set: *Settings) void {
+        const x = s.side_kept orelse return;
+        s.side_kept = null;
+        set.side_open = x;
+        s.saved.side_open = x;
+    }
+
     pub fn unsaved(s: *const Store, set: Settings) bool {
         return s.touched or !std.meta.eql(set, s.saved);
     }
@@ -759,7 +785,7 @@ pub const Store = struct {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        try replaceFile(s.gpa, s.io, path, try s.renewed(a, set));
+        try replaceFile(s.gpa, s.io, path, try s.renewed(a, s.forFile(set)));
         s.saved = set;
         s.touched = false;
         s.stamp = s.mtime();

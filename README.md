@@ -4,7 +4,7 @@
 <p align="center">A code editor in a window of its own, with the looks of the terminal's Editz.</p>
 
 <p align="center">
-  <img alt="version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-blue">
+  <img alt="version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-blue">
   <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
 </p>
@@ -38,6 +38,11 @@ Started from the desktop, it opens the project that you used last. Started in a 
 opens its window and gives the terminal back; what it has to say goes to its log (*Open log* in
 the list of commands). `zig build run` stays and shows the log, and so does `--foreground`.
 Programs that wait for an editor need `--wait`: `git config core.editor "editz --wait"`.
+
+`editz some/file` opens the file in the window that is there already, without changing its
+project. With several windows it is the one that has the file's project, or else the one used last.
+When there is no window, the file gets one with the sidebar hidden. `editz -e some/folder`
+opens a folder in the window that is there, and `-n` always makes a new one.
 
 Windows open maximized. One that is made smaller is as large as the last one was, or at first
 `default_size` in `src/ui/window.zig`.
@@ -102,6 +107,8 @@ along with the fingers and lets them run on, and a wheel glides.
 ## Keys
 
 `Ctrl+P` or `F1` lists every command with its key, and `Alt+Enter` there changes it. The
+commands that you run most are first, also after a restart, and `Up` in the empty field brings back what you
+typed before. The
 keymap editor, `Ctrl+K` `Ctrl+S`, is a tab with all of them: filter by name, or by pressing
 the keys; `Enter` or a double click edits a row, `Ctrl+K` adds one, `Delete` takes one away,
 and keys used twice are marked. Only the second key of a pair such as `Ctrl+K` `V` is fixed.
@@ -134,6 +141,7 @@ and keys used twice are marked. Only the second key of a pair such as `Ctrl+K` `
 | `Alt+G` / `Alt+C` / `F7` | git panel / changes in this file / next change |
 | `Alt+Shift+Z` / `Ctrl+\` | wrap long lines in this file / split right |
 | `Ctrl+Shift+[` / `Ctrl+Shift+]` | fold / unfold |
+| `Ctrl+'` / `Ctrl+Shift+'`, or a click on the bar beside the change | show the committed text of this change / of all changes in place |
 | `Alt+Z` / `Alt+Shift+G` / `Alt+Shift+C` | restore committed text / commit / branches |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` (or `Alt`) | code bigger, smaller, the usual size |
 | `Ctrl+Shift+=`, `Ctrl+Shift+-`, `Ctrl+Shift+0` | the same for everything in the window |

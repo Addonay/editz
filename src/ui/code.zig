@@ -88,6 +88,7 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
     const w = b.w - a.p.gutter - map_w - bar_w;
     d.wrap = if (w >= 8 and a.wraps(d)) @intCast(w - 1) else 0;
     if (d.wrap > 0) d.left = 0;
+    changes.lay(a, d);
     folding.fixTop(d);
     if (d.reveal != .no) {
         folding.uncover(d, d.main().head);
@@ -139,6 +140,7 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
     var l: Line = undefined;
     var colored = false;
     while (walk.next()) |piece| {
+        if (piece.over > 0) changes.drawOld(a, d, piece, .{ .x = b.x, .y = b.y, .w = b.w, .h = h }, x0, w);
         if (piece.y < d.skip) continue;
         if (piece.y >= d.skip + rows) break;
         const n = piece.line;
@@ -299,6 +301,7 @@ pub fn drawCode(a: *App, d: *Doc, b: Box) void {
         if (a.t.graphics) a.shape(.guides, .{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, @splat(0), a.th.bg.mix(a.th.fg, 0.16)) else a.shape(.guides, r, @splat(0), a.th.bg.mix(a.th.fg, 0.07));
     }
     changes.drawMarks(a, d, list.items, b.x, b.y);
+    changes.drawNew(a, d, list.items, b.x, x0, b.y, width);
     if (!a.passive) a.highlight(d, list.items, x0, b.y, width, home);
     if (d.owner == null) @import("follow.zig").draw(a, d, .{ .x = x0, .y = b.y, .w = w, .h = h });
     if (d.owner == null and a.zeta.current != null) @import("../zeta/view.zig").draw(a, d, .{ .x = x0, .y = b.y, .w = w, .h = h });
@@ -413,7 +416,7 @@ pub fn highlight(a: *App, d: *Doc, lines: []const Line, x0: i32, y0: i32, width:
     const k = a.u();
     const one = d.sels.items.len == 1 and d.main().empty();
     if (lines.len == 0) return;
-    if (one and a.set.current_line and !std.meta.eql(a.th.line, a.th.bg)) {
+    if (one and a.set.current_line and changes.openAt(a, d, home) == null and !std.meta.eql(a.th.line, a.th.bg)) {
         var y: ?[2]i32 = null;
         for (lines) |l| if (l.p.head == home) {
             // Taken out first: writing `y` would change what is read.

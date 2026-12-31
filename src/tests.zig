@@ -9,6 +9,7 @@ test {
     _ = @import("zeta/history.zig");
     _ = @import("text/renames.zig");
     _ = @import("git/git.zig");
+    _ = @import("git/changes.zig");
     _ = @import("lsp/completion.zig");
     _ = @import("lsp/fixes.zig");
     _ = @import("lsp/format.zig");
@@ -41,6 +42,8 @@ test {
     _ = @import("screen/shape.zig");
     _ = @import("ui/window.zig");
     _ = @import("ui/splice.zig");
+    _ = @import("ui/used.zig");
+    _ = @import("ui/calls.zig");
     _ = @import("ui/marks.zig");
     _ = @import("ui/hunt.zig");
     _ = @import("ui/keymap.zig");

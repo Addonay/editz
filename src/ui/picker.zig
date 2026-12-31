@@ -13,6 +13,7 @@ const search = @import("search.zig");
 const intel = @import("../lsp/intel.zig");
 const changes = @import("../git/changes.zig");
 const git = @import("../git/git.zig");
+const Used = @import("used.zig").Used;
 const panel = @import("../settings/panel.zig");
 const panes = @import("panes.zig");
 const projects = @import("../project/projects.zig");
@@ -56,18 +57,20 @@ pub const State = struct {
     branches: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// Files that were in front, the latest first; full paths.
     history: std.ArrayList([]u8) = .empty,
-    /// Commands that were used, the latest first.
-    used: std.ArrayList(Cmd) = .empty,
+    /// Commands that were used, and which of what was typed for them is in the
+    /// field again.
+    used: Used,
+    recalled: ?usize = null,
 
     pub fn init(gpa: std.mem.Allocator) State {
-        return .{ .arena = .init(gpa) };
+        return .{ .arena = .init(gpa), .used = .init(gpa) };
     }
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.arena.deinit();
         s.asked.deinit(gpa);
         for (s.history.items) |p| gpa.free(p);
         s.history.deinit(gpa);
-        s.used.deinit(gpa);
+        s.used.deinit();
     }
     fn reset(s: *State) void {
         s.list = .empty;
@@ -149,6 +152,7 @@ pub fn open(a: *App, mode: Mode) !void {
         else => {},
     }
     if (mode == .themes) try a.loadThemes();
+    if (mode == .commands) if (usedPath(a)) |p| a.pick.used.load(a.io, p);
     try query(a);
     if (mode == .themes or mode == .icon_themes) {
         // Start at the one in use.
@@ -171,7 +175,28 @@ pub fn closed(a: *App) void {
     a.pick.waiting = false;
 }
 
+/// Where the used commands are kept.
+fn usedPath(a: *App) ?[]const u8 {
+    return std.fs.path.join(a.frame.allocator(), &.{ a.state_dir orelse return null, "commands.json" }) catch null;
+}
+/// As in Zed, Up in the empty field brings back what was typed before, and
+/// Down goes on to newer ones. False when there is nothing like that to do.
+pub fn recall(a: *App, older: bool) !bool {
+    if (a.mode != .commands) return false;
+    const s = &a.pick;
+    const next: ?usize = if (s.recalled) |n| (if (older) n + 1 else if (n > 0) n - 1 else null) else if (older and a.item == 0 and a.pick_in.buf.items.len == 0) 0 else return false;
+    // The oldest one stays.
+    const text = if (next) |n| s.used.recent(n) orelse return s.recalled != null else "";
+    try a.pick_in.set(a.gpa, text);
+    a.pick_in.all = false;
+    a.pick_in.cur = a.pick_in.buf.items.len;
+    try query(a);
+    s.recalled = next;
+    return true;
+}
+
 pub fn query(a: *App) !void {
+    a.pick.recalled = null;
     a.item = 0;
     a.item_top = 0;
     a.pick.y = 0;
@@ -335,8 +360,8 @@ pub fn filter(a: *App) !void {
         },
         .commands => {
             for (ui.commands, 0..) |c, i| if (files.fuzzy(q, name(c.cmd))) |s| {
-                const late = std.mem.findScalar(Cmd, a.pick.used.items, c.cmd);
-                try a.items.append(gpa, .{ .index = i, .score = if (late) |n| (if (q.len == 0) 1000 - @as(i32, @intCast(@min(n, 900))) else s + 4) else if (q.len == 0) 0 else s });
+                const rank = a.pick.used.rank(@tagName(c.cmd));
+                try a.items.append(gpa, .{ .index = i, .score = if (q.len == 0) rank else if (rank > 0) s + 4 else s });
             };
             std.mem.sort(Item, a.items.items, {}, struct {
                 fn less(_: void, x: Item, y: Item) bool {
@@ -578,8 +603,10 @@ pub fn choose(a: *App) !void {
         .projects => try a.openProject(a.places.items[i]),
         .commands => {
             const c = ui.commands[i].cmd;
-            if (std.mem.findScalar(Cmd, a.pick.used.items, c)) |k| _ = a.pick.used.orderedRemove(k);
-            try a.pick.used.insert(a.gpa, 0, c);
+            const path = usedPath(a);
+            if (path) |p| a.pick.used.load(a.io, p);
+            try a.pick.used.add(@tagName(c), std.mem.trim(u8, q, " "));
+            if (path) |p| a.pick.used.save(a.gpa, a.io, p) catch {}; // only the order of the list suffers
             try a.command(c);
         },
         .branches => if (i != create) try changes.switchTo(a, a.git.branches.items[i], false) else try changes.switchTo(a, q, true),
@@ -739,7 +766,7 @@ pub fn name(c: Cmd) []const u8 {
                 .servers, .server_log, .restart_servers => "language server",
                 .problems => "diagnostics",
                 .run_file, .run_project, .run_again, .run_stop, .run_panel, .terminal, .terminal_new, .terminal_close, .terminal_right, .terminal_down, .terminal_left, .terminal_up, .dock_left, .dock_bottom, .dock_right, .terminal_settings => "task",
-                .git_panel, .changes, .next_change, .prev_change, .undo_change, .file_history, .stash, .stashes, .amend, .blame, .commit, .stage_all, .unstage_all, .branches, .fetch, .pull, .push => "git",
+                .git_panel, .changes, .next_change, .prev_change, .toggle_change, .toggle_changes, .undo_change, .file_history, .stash, .stashes, .amend, .blame, .commit, .stage_all, .unstage_all, .branches, .fetch, .pull, .push => "git",
                 .note_run, .note_run_next, .note_run_all, .note_interrupt, .note_restart, .note_add_code, .note_add_text, .note_kind, .note_up, .note_down, .note_delete, .note_clear => "notebook",
                 else => "editor",
             };
@@ -856,8 +883,8 @@ fn sectionAt(a: *App, i: usize) ?[]const u8 {
 pub fn draw(a: *App) void {
     if (!a.g.ready(a)) return;
     const f = a.th;
-    const u = window.unit(a);
-    const size = window.textSize(a);
+    const u = window.panelUnit(a);
+    const size = 16 * u;
     // The colour of the editor itself, as Zed has it.
     const lit = f.bg.mix(f.fg, if (f.dark) 0.19 else 0.12).mix(f.accent, 0.04);
     const l: Look = .{ .a = a, .g = &a.g, .u = u, .size = size * 0.93, .small = size * 0.8, .pop = f.bg, .fg = f.fg.mix(if (f.dark) .hex(0xffffff) else .hex(0), 0.35), .muted = f.bg.mix(f.fg, 0.68), .accent = f.accent, .line = f.border, .on = lit };
@@ -889,10 +916,6 @@ pub fn draw(a: *App) void {
         if (i == a.item) at_y = total - pad + extra;
         total += row_h + extra;
     };
-    if (a.mode == .projects and a.pick_in.buf.items.len == 0) {
-        total += sect_h + row_h;
-        at_y += sect_h + row_h;
-    }
     const none = n == 0;
     if (none and a.mode != .goto) total = @max(total, row_h + 2 * pad) else if (a.mode == .goto) total = 0;
     const most = @min(384 * u, H - top - head_h - foot_h - a.t.ch);
@@ -932,13 +955,6 @@ pub fn draw(a: *App) void {
     s.y = std.math.clamp(s.y, 0, @max(total - list_h, 0));
     g.clip = .{ .x = view.x + 1, .y = view.y, .w = view.w - 2, .h = view.h };
     var y = view.y + pad - s.y;
-    if (a.mode == .projects and a.pick_in.buf.items.len == 0) {
-        _ = l.text(l.small, .{ .x = view.x + 12 * u, .y = y, .w = view.w, .h = sect_h }, .left, l.muted, "This Window");
-        y += sect_h;
-        project(&l, .{ .x = view.x + 4 * u, .y = y, .w = view.w - 8 * u, .h = row_h }, a.root, null, false);
-        y += row_h;
-        g.shape(.{ .x = view.x, .y = @round(y + pad / 2), .w = view.w, .h = 1 }, 0, l.line);
-    }
     for (a.items.items, 0..) |it, i| {
         if (y > view.bottom()) break;
         if (sectionAt(a, i)) |t| {
@@ -1139,13 +1155,13 @@ fn branchOf(a: *App, path: []const u8) []const u8 {
     return b;
 }
 
-fn project(l: *const Look, r: Rect, path: []const u8, i: ?usize, on: bool) void {
+fn project(l: *const Look, r: Rect, path: []const u8, at: usize, on: bool) void {
     const a = l.a;
     const u = l.u;
     const q = a.pick_in.buf.items;
     const half = @round(r.h / 2);
     var end = r.right() - 8 * u;
-    if (i) |at| if (on) {
+    if (on) {
         const b = 22 * u;
         const recent = a.items.items[at].index < a.recent;
         for ([_]struct { gui.Sym, Do, bool }{ .{ .close, .remove, recent }, .{ .new_window, .new_window, a.canOpenWindow() } }) |t| if (t[2]) {
@@ -1153,14 +1169,13 @@ fn project(l: *const Look, r: Rect, path: []const u8, i: ?usize, on: bool) void 
             l.button(box, t[0], .{ .do = t[1], .at = at }, false);
             end = box.x - 4 * u;
         };
-    };
+    }
     const x = r.x + 6 * u;
     const base = std.fs.path.basename(path);
     const in_name = q.len > 0 and files.fuzzyIn(q, base);
-    var n = l.marked(.ui, l.size, .{ .x = x, .y = r.y + 4 * u, .w = end - x, .h = half - 3 * u }, l.fg, if (base.len > 0) base else "/", if (in_name) q else "") + 8 * u;
+    const n = l.marked(.ui, l.size, .{ .x = x, .y = r.y + 4 * u, .w = end - x, .h = half - 3 * u }, l.fg, if (base.len > 0) base else "/", if (in_name) q else "") + 8 * u;
     const branch = branchOf(a, path);
-    if (branch.len > 0 and end - x - n > 60 * u) n += l.text(l.small, .{ .x = x + n, .y = r.y + 4 * u, .w = end - x - n, .h = half - 3 * u }, .left, l.muted, branch) + 8 * u;
-    if (i == null) l.g.sym(a, .check, .{ .x = x + n, .y = r.y + 4 * u, .w = 14 * u, .h = half - 3 * u }, 14 * u, l.accent);
+    if (branch.len > 0 and end - x - n > 60 * u) _ = l.text(l.small, .{ .x = x + n, .y = r.y + 4 * u, .w = end - x - n, .h = half - 3 * u }, .left, l.muted, branch);
     _ = l.marked(.ui, l.small, .{ .x = x, .y = r.y + half, .w = end - x, .h = half - 5 * u }, l.muted, a.short(path), if (in_name) "" else q);
 }
 

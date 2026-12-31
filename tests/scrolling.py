@@ -1,0 +1,93 @@
+"""What shows while the terminal is resized and the sidebar scrolls."""
+import re
+import subprocess
+import unittest
+
+from window import Harness
+
+
+class Scrolling(Harness):
+    def picture(self, x, y, w, h):
+        return subprocess.run(["import", "-window", self.win, "-crop", f"{w}x{h}+{x}+{y}", "-depth", "8", "rgb:-"],
+                              env=self.env, check=True, stdout=subprocess.PIPE).stdout
+
+    def prepare(self, settings):
+        self.app_env.update(SHELL="/bin/sh", PS1="$ ", ENV="")
+
+    def test_resizing_the_terminal_keeps_the_text(self):
+        self.start("".join(f"line {i} MMMMMMMM\n" for i in range(200)), blink=False)
+        self.key(b"\x0a", 0.6)  # Ctrl+J
+        lines = self.screen().decode().split("\n")
+        rows = next(i for i, s in enumerate(lines) if "line 0" in s)
+        edge = next(i for i, s in enumerate(lines[:rows]) if s.strip().startswith("sh"))
+        y = round(6 + edge * 994 / rows)
+        text = lambda: self.picture(60, 60, 440, y - 70)
+        head = lambda: self.picture(150, y + 3, 150, 18)
+        # No line goes on in what is above the terminal.
+        self.assertEqual(len(set(zip(*[iter(head())] * 3))), 1)
+        before = text()
+        self.x("mousemove", "--window", self.win, 700, y + 2, "mousedown", 1)
+        for to in range(y, y - 260, -9):
+            self.x("mousemove", "--window", self.win, 700, to)
+            self.read(0.02)
+        self.assertNotEqual(text(), before, "the terminal did not become larger")
+        for to in [*range(y - 260, y, 9), y + 2]:
+            self.x("mousemove", "--window", self.win, 700, to)
+            self.read(0.02)
+        self.x("mouseup", 1)
+        self.read(0.4)
+        self.assertEqual(text(), before)
+        self.assertEqual(len(set(zip(*[iter(head())] * 3))), 1)
+
+    def names(self, n=120):
+        self.files = {f"f{i:03}.txt": f"this is {i}\n" for i in range(n)}
+
+    def test_the_sidebar_scrolls_by_pixels(self):
+        self.names()
+        self.start("text", side_open=True)
+        self.click(100, 400, button=5, seconds=0.6)
+        slips = {int(x) for x in re.findall(rb"slip=(\d+)", self.output)}
+        self.assertGreater(len(slips), 3, slips)
+        self.assertIn(b"slip=0\n", self.screen())
+        # It stops at both ends.
+        self.x("click", "--repeat", 80, "--delay", 5, 5)
+        self.read(0.8)
+        self.assertIn(b"f119.txt", self.screen())
+        self.x("click", "--repeat", 80, "--delay", 5, 4)
+        self.read(0.8)
+        self.assertIn(b"a.txt", self.screen())
+        self.assertIn(b"slip=0\n", self.screen())
+
+    def test_a_click_between_two_rows(self):
+        self.names()
+        self.start("text", side_open=True)
+        shot = self.screen().decode().split("\n")
+        rows = next(i for i, s in enumerate(shot) if s.startswith("slip="))
+        high = 1000 / rows
+        slip = self.between()
+        shot = self.screen().decode().split("\n")
+        row = 20
+        name = re.search(r"f(\d+)\.txt", shot[row])[1]
+        self.click(100, round((row + 0.5) * high - slip) + 3, seconds=0.5)
+        self.until(lambda: f"this is {int(name)}\n".encode() in re.sub(rb" +\n", b"\n", self.screen()), f"{name} was not opened")
+
+    def between(self):
+        """Drag the scrollbar of the sidebar to about the middle of a row."""
+        for x in range(200, 212, 2):
+            self.x("mousemove", "--window", self.win, x, 60, "mousedown", 1)
+            for y in range(66, 110):
+                self.x("mousemove", "--window", self.win, x, y)
+                self.read(0.03)
+                found = re.findall(rb"slip=(\d+)", self.screen())
+                if found and 8 <= int(found[-1]) <= 16:
+                    self.x("mouseup", 1)
+                    self.read(0.1)
+                    return int(found[-1])
+                if y == 72 and (not found or int(found[-1]) == 0):
+                    break
+            self.x("mouseup", 1)
+        self.fail("the scrollbar of the sidebar was not found")
+
+
+if __name__ == "__main__":
+    unittest.main()

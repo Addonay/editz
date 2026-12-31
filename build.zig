@@ -30,6 +30,8 @@ const Program = struct {
         for ([_][]const u8{ "gpu", "zafi", "wuffz", "zvg" }) |name| {
             mod.addImport(name, b.dependency(name, opts).module(name));
         }
+        // zer0 asks for an older one, and there can only be one copy.
+        zer0.addImport("zvg", mod.import_table.get("zvg").?);
         // What zer0 draws text with, for letters that the fonts of code lack.
         mod.addImport("cozmic", zer0.import_table.get("cozmic").?);
         // Of Ghostty only what a terminal knows, not the program.

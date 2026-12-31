@@ -301,11 +301,11 @@ pub fn press(a: *App, code: u21, mods: term.Mods) !void {
             const page: usize = 10;
             switch (code) {
                 key.enter => return picker.choose(a),
-                key.up => if (n > 0) {
+                key.up => if (try picker.recall(a, true)) return else if (n > 0) {
                     a.item = (a.item + n - 1) % n;
                     try picker.moved(a);
                 },
-                key.down => if (n > 0) {
+                key.down => if (try picker.recall(a, false)) return else if (n > 0) {
                     a.item = (a.item + 1) % n;
                     try picker.moved(a);
                 },

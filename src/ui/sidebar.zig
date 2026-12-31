@@ -18,6 +18,7 @@ pub fn drawSide(a: *App, b: Box) void {
     r.y -= a.t.top();
     r.h += a.t.top();
     a.side_end = b.y + b.h;
+    a.side_list = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
     const round = roundness(a);
     // The outer side goes on to the edge of the window.
     if (!std.meta.eql(a.th.card, a.th.bg)) a.shape(.card, r, if (a.set.side_right) .{ round, 0, 0, round } else .{ 0, round, round, 0 }, a.th.card);
@@ -31,7 +32,7 @@ pub fn drawSide(a: *App, b: Box) void {
         changes.draw(a, list);
         a.sideEdge(b);
         const seen = a.changes.seen;
-        a.sideBar(.git, .{ .x = list.x, .y = list.y, .w = list.w, .h = @min(@as(i32, @intCast(seen[1])), list.h) }, a.changes.top, seen[0], seen[1]);
+        a.sideBar(.git, .{ .x = list.x, .y = list.y, .w = list.w, .h = @min(@as(i32, @intCast(seen[1])), list.h) }, a.changes.top, a.changes.slip, seen[0], seen[1]);
         return;
     }
     if (a.tree.rows.len > 0) drawHead(a, .{ .x = b.x, .y = b.y, .w = headRoom(a, b), .h = 1 });
@@ -60,15 +61,24 @@ pub fn drawSide(a: *App, b: Box) void {
     if (!a.saw_row or (typing != null and !a.naming.?.seen)) {
         // Nothing is selected when the row is past the end.
         const at = typing orelse if (a.row < rows) a.row else a.row_top;
-        if (at < a.row_top) a.row_top = at;
-        if (at >= a.row_top + h) a.row_top = at + 1 - h;
+        if (at <= a.row_top) {
+            a.row_top = at;
+            a.row_slip = 0;
+        }
+        if (at >= a.row_top + h) {
+            a.row_top = at + 1 - h;
+            a.row_slip = 0;
+        }
         a.saw_row = true;
         if (a.naming) |*q| q.seen = true;
     }
     // The project itself is always there, in the first row.
+    if (a.row_top < 1 or a.row_top >= n -| h) a.row_slip = 0;
     a.row_top = @max(@min(a.row_top, n -| h), 1);
+    a.row_seen = .{ n -| 1, h };
+    a.openList(list, a.row_slip);
     const open: ?[]const u8 = if (a.file()) |d| d.path else null;
-    for (a.row_top..@min(n, a.row_top + h), 0..) |v, y| {
+    for (a.row_top..@min(n, a.row_top + h + 1), 0..) |v, y| {
         const line: Box = .{ .x = list.x, .y = list.y + @as(i32, @intCast(y)), .w = list.w, .h = 1 };
         const p = a.toEdge(line);
         if (typing == v) {
@@ -98,8 +108,58 @@ pub fn drawSide(a: *App, b: Box) void {
         _ = a.put(x, line.y, end - x, if (bad > 0) intel.levelColor(a, bad) else if (changed) a.th.warn else if (changes.nameColor(a, e.path, e.dir)) |q| q else if (current) a.th.fg else if (e.quiet) a.th.tree.ignored else a.th.tree.name, e.name);
         a.hit(line, .{ .row = i });
     }
+    a.closeList();
     a.sideEdge(b);
-    a.sideBar(.tree, list, a.row_top - 1, n -| 1, h);
+    a.sideBar(.tree, list, a.row_top - 1, a.row_slip, n -| 1, h);
+}
+
+/// What is drawn until `closeList` is in rows that are `slip` pixels above
+/// their places and only show in `list`. One more row than fits can be drawn.
+pub fn openList(a: *App, list: Box, slip: f32) void {
+    a.side_list = a.px(list);
+    const clip = a.toEdge(list);
+    a.t.openList(list.x, list.y, list.w, list.h, slip, clip) catch return;
+    a.bounds = clip;
+    a.outside = a.cursor;
+    a.cursor = null;
+}
+pub fn closeList(a: *App) void {
+    if (!a.t.list.open) return;
+    a.t.closeList(a.cursor != null);
+    if (a.cursor == null) a.cursor = a.outside;
+    a.outside = null;
+    a.bounds = canvas.everywhere;
+}
+/// Scroll what the sidebar shows by pixels. False at the end of it.
+pub fn slideList(a: *App, by: f32) bool {
+    const at = if (a.side == .git) @as(f32, @floatFromInt(a.changes.top)) * a.t.ch + a.changes.slip else @as(f32, @floatFromInt(a.row_top -| 1)) * a.t.ch + a.row_slip;
+    return a.scrollList(at + by);
+}
+/// Scroll it to so many pixels from its beginning.
+pub fn scrollList(a: *App, to: f32) bool {
+    const seen = if (a.side == .git) a.changes.seen else a.row_seen;
+    const ch = a.t.ch;
+    const most = @as(f32, @floatFromInt(seen[0] -| seen[1])) * ch;
+    const at = std.math.clamp(to, 0, most);
+    // Many small steps add up to a little less than whole rows.
+    const row = @floor(at / ch + 0.002);
+    const top: usize = @intFromFloat(row);
+    const slip = @max(at - row * ch, 0);
+    if (a.side == .git) {
+        a.changes.top = top;
+        a.changes.slip = slip;
+    } else {
+        a.row_top = top + 1;
+        a.row_slip = slip;
+    }
+    // Another row comes under the mouse, though that does not move.
+    const under = a.side_list.contains(a.mouse.x, a.mouse.y);
+    if (under and a.drag == .none) if (a.hover) |x| {
+        const i = top + @as(usize, @intFromFloat(@floor(@max(a.mouse.y - a.side_list.y + slip, 0) / ch)));
+        if (x == .row and x.row > 0 and i + 1 < a.tree.rows.len) a.hover = .{ .row = i + 1 };
+        if (x == .git and (x.git == .row or x.git == .check) and i < seen[0]) a.hover = .{ .git = .{ .row = i } };
+    };
+    return at == to;
 }
 /// The columns of the first row that the window's buttons leave.
 fn headRoom(a: *const App, b: Box) i32 {
@@ -128,11 +188,11 @@ fn drawHead(a: *App, b: Box) void {
     a.hit(at, act);
 }
 /// Over the edge that resizes the sidebar, only the inner half is the bar.
-pub fn sideBar(a: *App, of: @FieldType(BarId, "of"), list: Box, top: usize, n: usize, h: usize) void {
+pub fn sideBar(a: *App, of: @FieldType(BarId, "of"), list: Box, top: usize, slip: f32, n: usize, h: usize) void {
     if (n <= h or (!a.set.side_right and !a.t.graphics)) return;
     const area = a.px(list);
     const cw = a.t.cw;
-    a.addBar(.{ .of = of }, .{ .x = area.right() - cw, .y = area.y, .w = if (a.set.side_right) cw else cw * 0.6, .h = area.h }, false, top, n - h, @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(n)));
+    a.addBar(.{ .of = of }, .{ .x = area.right() - cw, .y = area.y, .w = if (a.set.side_right) cw else cw * 0.6, .h = area.h }, false, @intFromFloat(@as(f32, @floatFromInt(top)) * a.t.ch + slip), @intFromFloat(@as(f32, @floatFromInt(n - h)) * a.t.ch), @as(f32, @floatFromInt(h)) / @as(f32, @floatFromInt(n)));
 }
 
 /// What is inside of a folder is as far in as its icon is wide.
@@ -149,6 +209,8 @@ fn roundness(a: *App) f32 {
 }
 /// A row follows the corners of the sidebar.
 pub fn corners(a: *App, line: Box) [4]f32 {
+    // Between two rows it is not at the corner.
+    if (a.t.list.open and a.t.list.slip > 0) return @splat(0);
     const top = if (line.y == 0) roundness(a) else 0;
     const low = if (line.y + line.h == a.side_end) roundness(a) else 0;
     return if (a.set.side_right) .{ top, 0, 0, low } else .{ 0, top, low, 0 };

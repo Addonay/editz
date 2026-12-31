@@ -478,9 +478,9 @@ pub fn draw(a: *App, b: Box) void {
     const f = a.th;
     const g = &a.g;
     if (!g.ready(a)) return;
-    const u = window.unit(a);
-    const size = window.textSize(a) * 0.93;
-    const small = window.textSize(a) * 0.72;
+    const u = window.panelUnit(a);
+    const size = window.textSize(a);
+    const small = 16 * u * 0.72;
     const r = a.toEdge(b);
     const fg = f.fg.mix(if (f.dark) .hex(0xffffff) else .hex(0), 0.3);
     const muted = f.bg.mix(f.fg, 0.68);
@@ -615,7 +615,7 @@ fn clipped(a: *App, r: Rect, view: Rect, x: Act) void {
 pub fn slider(a: *App, r: Rect, at: f32, seen: f32, total: f32, of: @FieldType(ui.BarId, "of")) void {
     var id: ui.BarId = .{ .of = of };
     if (a.drawing) |v| id.pane = v.slot;
-    const h = @min(@max(r.h * seen / total, 24 * window.unit(a)), r.h);
+    const h = @min(@max(r.h * seen / total, 24 * window.panelUnit(a)), r.h);
     const thumb: Rect = .{ .x = r.x, .y = r.y + (r.h - h) * at / @max(total - seen, 1), .w = r.w, .h = h };
     const on = a.hovered(.{ .bar = id }) or (a.drag == .bar and std.meta.eql(a.held, id));
     a.g.shape(thumb, 0, a.th.fg.alpha(if (on) 0.3 else 0.18));
@@ -624,7 +624,7 @@ pub fn slider(a: *App, r: Rect, at: f32, seen: f32, total: f32, of: @FieldType(u
 }
 
 fn filterMenu(a: *App, from: Rect, size: f32, fg: Color) void {
-    const u = window.unit(a);
+    const u = window.panelUnit(a);
     const g = &a.g;
     const names = [_][]const u8{ "All Keybindings", "Changed by You", "Without Keystrokes" };
     const h = @round(24 * u);
@@ -645,10 +645,10 @@ fn filterMenu(a: *App, from: Rect, size: f32, fg: Color) void {
 fn dialog(a: *App, r: Rect, size: f32, fg: Color, muted: Color) void {
     const s = &a.keymap;
     const e = s.edit.?;
-    const u = window.unit(a);
+    const u = window.panelUnit(a);
     const f = a.th;
     const g = &a.g;
-    const small = window.textSize(a) * 0.8;
+    const small = 16 * u * 0.8;
     const clash = if (e.cmd != null and e.bind != null) taken(a, e.cmd.?, e.bind.?) else null;
     const line = @round(22 * u);
     const picking = e.fresh and e.cmd == null;
@@ -710,7 +710,7 @@ fn dialog(a: *App, r: Rect, size: f32, fg: Color, muted: Color) void {
 }
 /// A word that can be clicked, before or after a place. Returns its far end.
 fn word(a: *App, at: struct { x: f32, y: f32 }, s: []const u8, x: Act, on: bool, size: f32, ink: Color, before: bool) f32 {
-    const u = window.unit(a);
+    const u = window.panelUnit(a);
     const w = a.g.width(.ui, size, s) + 9 * u;
     const r: Rect = .{ .x = if (before) at.x - w else at.x, .y = at.y + 8 * u, .w = w, .h = 23 * u };
     if (on and a.hovered(.{ .keys = x })) a.g.shape(r, 4 * u, a.th.bg.mix(a.th.fg, 0.13));

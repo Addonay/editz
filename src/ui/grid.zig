@@ -81,10 +81,13 @@ pub fn closeGrid(a: *App) void {
 pub fn flushGrid(a: *App) !void {
     const g = &a.p.grid;
     const rows: usize = if (g.open and (a.p.slot >= @import("panes.zig").shells or a.doc() != null)) @intCast(g.rows) else 0;
-    if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y) {
+    // Lines that are shown already keep to the part of the window that there
+    // was for them, so another one is a reason to place them anew.
+    if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y or !std.meta.eql(g.within, a.p.seen)) {
         for (g.shown.items, 0..) |id, y| if (id != 0) try a.t.unplace(id, @intCast(y + 1));
         g.shown.clearRetainingCapacity();
         g.at = .{ a.p.text.x, a.p.text.y };
+        g.within = a.p.seen;
     }
     while (g.shown.items.len > rows) {
         const id = g.shown.pop().?;

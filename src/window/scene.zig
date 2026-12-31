@@ -163,7 +163,7 @@ pub const Canvas = struct {
     }
 
     /// Keep to a part of the window, in device pixels.
-    fn keep(c: *Canvas, r: Rect, top: f32, k: f32) !void {
+    pub fn keep(c: *Canvas, r: Rect, top: f32, k: f32) !void {
         if (std.meta.eql(r, c.within)) return;
         if (std.meta.eql(r, canvas.everywhere)) return c.resetClip();
         const s = c.snap;

@@ -13,6 +13,25 @@ pub const dots = 2;
 /// Text that is hidden, from one end up to the other.
 pub const Fold = struct { lo: usize, hi: usize };
 
+/// Rows above a line that are not part of the text: what was there before a
+/// change. `hunk` says which one.
+pub const Ghost = struct { line: usize, rows: usize, hunk: usize };
+
+/// How many such rows are above a line.
+pub fn over(d: *const Doc, line: usize) usize {
+    for (d.ghosts.items) |g| if (g.line == line) return g.rows;
+    return 0;
+}
+/// The same for all lines before one, but for those that are folded away.
+fn overBefore(d: *const Doc, line: usize) usize {
+    var n: usize = 0;
+    for (d.ghosts.items) |g| {
+        if (g.line >= line) break;
+        if (headOf(d, g.line) == g.line) n += g.rows;
+    }
+    return n;
+}
+
 /// A stretch of one line on one row.
 pub const Piece = struct {
     line: usize,
@@ -24,6 +43,8 @@ pub const Piece = struct {
     head: usize,
     /// Counted from the run that was asked for.
     y: usize,
+    /// How many rows above it are not text; see `Ghost`.
+    over: usize = 0,
     /// The column of `from` in its line, and what hints before it take.
     col: usize = 0,
     extra: usize = 0,
@@ -69,7 +90,9 @@ pub const Walk = struct {
         const start = d.buf.lineStart(w.line);
         const end = d.lineEnd(w.line);
         const first = w.fresh;
+        const above = if (first) over(d, w.line) else 0;
         if (first) {
+            w.y += above;
             w.pos = start;
             w.head = w.line;
             w.x = 0;
@@ -79,7 +102,7 @@ pub const Walk = struct {
             if (d.wrap > 0) w.indent = @min(indentOf(d, w.line) orelse 0, d.wrap / 2);
         }
         const fold = foldFrom(d, w.pos, end);
-        var p: Piece = .{ .line = w.line, .start = start, .end = end, .from = w.pos, .to = if (fold) |f| f.lo else end, .head = w.head, .y = w.y, .col = w.col, .extra = w.extra, .first = first, .last = false };
+        var p: Piece = .{ .line = w.line, .start = start, .end = end, .from = w.pos, .to = if (fold) |f| f.lo else end, .head = w.head, .y = w.y, .over = above, .col = w.col, .extra = w.extra, .first = first, .last = false };
         if (d.wrap > 0 and end - start <= doc_mod.huge_line) if (w.cut(&p)) return p;
         p.left = @as(isize, @intCast(w.col + w.extra)) - @as(isize, @intCast(w.x));
         if (fold) |f| {
@@ -157,7 +180,7 @@ pub const Walk = struct {
 
 /// Nothing is hidden and every line is one row.
 pub fn plain(d: *const Doc) bool {
-    return d.folds.items.len == 0 and d.wrap == 0;
+    return d.folds.items.len == 0 and d.wrap == 0 and d.ghosts.items.len == 0;
 }
 
 // ---- folds -----------------------------------------------------------------
@@ -503,8 +526,11 @@ pub fn step(d: *const Doc, r: Row, n: usize, up: bool) Row {
         var at: Row = r;
         var base: usize = 0;
         while (w.next()) |p| {
-            if (p.first) base = p.y;
-            if (p.y > r.y + n) break;
+            if (p.first) base = p.y - p.over;
+            if (p.y > r.y + n) {
+                if (p.over > 0 and base <= r.y + n) at = .{ .head = p.head, .y = r.y + n - base };
+                break;
+            }
             if (p.y >= r.y) at = .{ .head = p.head, .y = p.y - base };
         }
         return at;
@@ -545,7 +571,7 @@ pub const Starts = struct {
         const m = s.list.items.len;
         const tail = s.tail;
         const head = s.head;
-        if (d.folds.items.len > 0 or m == 0 or head + tail + 1 >= @min(m, n)) return false;
+        if (d.folds.items.len > 0 or d.ghosts.items.len > 0 or m == 0 or head + tail + 1 >= @min(m, n)) return false;
         const old = m - 1 - tail; // where the rest begins
         const new = n - 1 - tail;
         const was = s.list.items[old];
@@ -580,6 +606,7 @@ fn starts(d: *Doc) ?[]const u32 {
     h.update(std.mem.asBytes(&d.hints_version));
     h.update(std.mem.asBytes(&d.indent));
     h.update(std.mem.sliceAsBytes(d.folds.items));
+    h.update(std.mem.sliceAsBytes(d.ghosts.items));
     const key = h.final();
     const s = &d.starts;
     const n = d.buf.lineCount() + 1;
@@ -600,7 +627,7 @@ fn starts(d: *Doc) ?[]const u32 {
         if (p.first) {
             @memset(s.list.items[filled .. p.line + 1], @intCast(y));
             filled = p.line + 1;
-            s.list.items[p.line] = @intCast(p.y);
+            s.list.items[p.line] = @intCast(p.y - p.over);
         }
         y = p.y;
     }
@@ -614,15 +641,26 @@ fn starts(d: *Doc) ?[]const u32 {
 /// Where the view is for a scrollbar: rows above it, and rows in all.
 pub fn progress(d: *Doc) [2]usize {
     if (starts(d)) |s| return .{ s[d.top] + d.skip, s[s.len - 1] };
-    return .{ before(d, d.top), count(d) };
+    return .{ before(d, d.top) + overBefore(d, d.top) + d.skip, count(d) + overBefore(d, d.buf.lineCount()) };
 }
 /// How many rows come before a line, wrapped ones counted each.
 pub fn rowsBefore(d: *Doc, line: usize) usize {
     if (starts(d)) |s| return s[@min(line, s.len - 1)];
-    return before(d, line);
+    return before(d, line) + overBefore(d, line);
 }
 pub fn rowAt(d: *Doc, n: usize) Row {
-    const s = starts(d) orelse return .{ .head = lineAt(d, n), .y = 0 };
+    const s = starts(d) orelse {
+        var gone: usize = 0;
+        for (d.ghosts.items) |g| {
+            if (headOf(d, g.line) != g.line) continue;
+            const at = before(d, g.line) + gone;
+            if (n < at) break;
+            if (n < at + g.rows) return .{ .head = g.line, .y = n - at };
+            gone += g.rows;
+        }
+        const head = lineAt(d, n - gone);
+        return .{ .head = head, .y = over(d, head) };
+    };
     const at = std.sort.upperBound(u32, s[0 .. s.len - 1], n, struct {
         fn cmp(p: usize, x: u32) std.math.Order {
             return std.math.order(p, x);
@@ -790,6 +828,39 @@ test "folding without brackets ends at the last line with text" {
     try testing.expectEqual(8, d.main().head);
     try testing.expect(open(d));
     try testing.expectEqual(0, d.folds.items.len);
+}
+
+test "rows that are not text are passed over" {
+    const d = try doc_mod.testDoc("a\nbb\ncc\ndd\nee", "a.txt");
+    defer d.destroy();
+    try d.ghosts.append(d.gpa, .{ .line = 0, .rows = 1, .hunk = 0 });
+    try d.ghosts.append(d.gpa, .{ .line = 2, .rows = 3, .hunk = 1 });
+    for ([_]usize{ 0, 40 }) |wrap| {
+        d.wrap = wrap;
+        // 0 is not text, 1 a, 2 bb, 3 to 5 are not, 6 cc, 7 dd, 8 ee
+        try testing.expectEqual(9, progress(d)[1]);
+        const want = [_]Row{ .{ .head = 0, .y = 0 }, .{ .head = 0, .y = 1 }, .{ .head = 1, .y = 0 }, .{ .head = 2, .y = 0 }, .{ .head = 2, .y = 1 }, .{ .head = 2, .y = 2 }, .{ .head = 2, .y = 3 }, .{ .head = 3, .y = 0 }, .{ .head = 4, .y = 0 } };
+        for (want, 0..) |r, n| {
+            try testing.expectEqual(r, rowAt(d, n));
+            try testing.expectEqual(r, step(d, want[0], n, false));
+            try testing.expectEqual(want[0], step(d, r, n, true));
+            try testing.expectEqual(want[8], step(d, r, 8 - n, false));
+            d.top = r.head;
+            d.skip = r.y;
+            try testing.expectEqual(n, progress(d)[0]);
+        }
+        try testing.expectEqual(6, find(d, 6).y + rowsBefore(d, 2) - 0);
+        // The cursor only stops at text, both ways.
+        d.select(.at(0));
+        for ([_]usize{ 2, 5, 8, 11 }) |at| {
+            d.move(.down, false, 1);
+            try testing.expectEqual(at, d.main().head);
+        }
+        for ([_]usize{ 8, 5, 2, 0, 0 }) |at| {
+            d.move(.up, false, 1);
+            try testing.expectEqual(at, d.main().head);
+        }
+    }
 }
 
 test "long lines go on below, at their own indentation" {

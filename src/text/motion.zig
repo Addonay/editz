@@ -159,7 +159,9 @@ pub fn target(d: *const Doc, s: Sel, m: Motion, page: usize) Sel {
                 const at = rows.find(d, p);
                 const goal = s.goal orelse rows.colOn(d, at, p);
                 const from: rows.Row = .{ .head = at.head, .y = at.y };
-                const to = rows.step(d, from, n, up);
+                var to = rows.step(d, from, n, up);
+                // Rows above a line that are not text are no place to stop.
+                if (up and to.head == at.head and to.y < rows.over(d, to.head)) to = if (to.head == 0) from else rows.step(d, .{ .head = to.head, .y = 0 }, 1, true);
                 const q = if (std.meta.eql(from, to)) (if (up) 0 else d.buf.len()) else rows.posOn(d, to, @intCast(goal));
                 return .{ .anchor = q, .head = q, .goal = goal };
             }
@@ -224,7 +226,7 @@ pub fn selectBlock(d: *Doc, from: usize, from_x: isize, to: usize, to_x: isize) 
         if (std.meta.eql(r, last)) break;
         const next = rows.step(d, r, 1, false);
         if (std.meta.eql(next, r)) break;
-        r = next;
+        r = .{ .head = next.head, .y = @max(next.y, rows.over(d, next.head)) };
     }
     if (d.sels.items.len == 0) try d.sels.append(d.gpa, .at(@min(to, d.buf.len())));
     d.normalize();

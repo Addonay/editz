@@ -20,6 +20,7 @@ pub fn projectsPath(a: *App) ?[]u8 {
 
 /// Note this project and its open files.
 pub fn remember(a: *App) void {
+    if (a.lone) return;
     const path = a.projectsPath() orelse return;
     defer a.gpa.free(path);
     note(a, path, !a.restored) catch {}; // only the list of recent projects suffers
@@ -54,7 +55,8 @@ pub fn pack(a: *App, al: std.mem.Allocator) ![]const []const u8 {
     const dir = a.state_dir orelse return &.{};
     const path = try std.fmt.allocPrint(al, "{s}/reload-{d}.json", .{ dir, std.os.linux.getpid() });
     try note(a, path, false);
-    return al.dupe([]const u8, &.{ if (a.restored) "--reload" else "--reload-files", path });
+    const how: []const []const u8 = &.{ if (a.restored) "--reload" else "--reload-files", path };
+    return std.mem.concat(al, []const u8, &.{ if (a.lone) &.{"--lone"} else &.{}, how });
 }
 /// The other side of `pack`. Without `whole` the files were not all that the
 /// project had open, so those from before are still kept for it.
@@ -120,6 +122,8 @@ pub fn leave(a: *App) !void {
     };
     a.then_root = null;
     a.remember();
+    a.lone = false;
+    a.store.showSide(&a.set);
     a.home.shown = false;
     while (a.docs.items.len > 0) a.closeDoc(a.docs.items[a.docs.items.len - 1]);
     a.zeta.clear(a.gpa);
@@ -144,6 +148,7 @@ pub fn leave(a: *App) !void {
     a.tree.hidden = a.set.hidden;
     a.row = 0;
     a.row_top = 0;
+    a.row_slip = 0;
     a.focus = .code;
     a.p.find_open = false;
     _ = try a.tree.refresh();

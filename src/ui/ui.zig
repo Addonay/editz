@@ -96,6 +96,8 @@ pub const Grid = struct {
     /// The picture that each row shows, 0 for none.
     shown: std.ArrayList(u32) = .empty,
     at: [2]f32 = .{ -1, -1 },
+    /// The part of the window that `shown` was placed in.
+    within: Rect = canvas.everywhere,
     frame: u32 = 0,
     paint: canvas.Canvas,
 
@@ -212,6 +214,12 @@ pub const App = struct {
     tree: files.Tree,
     row: usize = 0,
     row_top: usize = 0,
+    /// How many pixels of that row are out of view.
+    row_slip: f32 = 0,
+    /// How many rows there are below the first, and how many have room.
+    row_seen: [2]usize = .{ 0, 0 },
+    /// Where the list in the sidebar is.
+    side_list: Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     /// False asks the sidebar to scroll to `row`.
     saw_row: bool = true,
     walker: ?*files.Walker = null,
@@ -260,6 +268,9 @@ pub const App = struct {
     then_doc: ?*Doc = null,
     /// Open this project instead of quitting.
     then_root: ?[]u8 = null,
+    calls: @import("calls.zig").State = .{},
+    /// Only here for a file: its folder is not a project that was opened.
+    lone: bool = false,
 
     clip: []u8 = "",
     clip_lines: bool = false,
@@ -385,6 +396,7 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        a.calls.end(a);
         moving.settle(a);
         a.moving.deinit(a.gpa);
         a.update.deinit();
@@ -661,6 +673,7 @@ pub const App = struct {
                 changed = true;
             }
         }
+        if (try a.calls.tick(a)) changed = true;
         if (try marks.tick(a)) changed = true;
         if (hunt.tick(a)) changed = true;
         if (a.deskDark() != a.desk_dark) {
@@ -816,6 +829,11 @@ pub const App = struct {
     }
 
     /// Whether a project can be opened beside this one.
+    /// This window is for files, not for a project.
+    pub fn alone(a: *App) void {
+        a.lone = true;
+        a.store.hideSide(&a.set);
+    }
     pub fn canOpenWindow(a: *const App) bool {
         _ = a;
         return true;
@@ -972,6 +990,10 @@ pub const App = struct {
 
     pub const drawSide = @import("sidebar.zig").drawSide;
     pub const sideBar = @import("sidebar.zig").sideBar;
+    pub const openList = @import("sidebar.zig").openList;
+    pub const closeList = @import("sidebar.zig").closeList;
+    pub const slideList = @import("sidebar.zig").slideList;
+    pub const scrollList = @import("sidebar.zig").scrollList;
     pub const indentRow = @import("sidebar.zig").indentRow;
     pub const ring = @import("sidebar.zig").ring;
     pub const corners = @import("sidebar.zig").corners;
