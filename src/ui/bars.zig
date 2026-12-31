@@ -1,5 +1,6 @@
 //! Scrollbars and the wheel.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const view = @import("../preview/view.zig");
 const term = @import("../screen/term.zig");
 const canvas = @import("../screen/canvas.zig");
@@ -100,6 +101,7 @@ pub fn pullBar(a: *App) void {
             a.run.skip = 0;
             a.run.follow = false;
         },
+        .terminal => terminal.scrollTo(a, n),
         .settings => {
             a.panel.scroll = @floatCast(v);
             a.panel.follow = false;
@@ -339,6 +341,10 @@ pub fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
     if (a.side == .git) if (act) |x| if (x == .git and x.git != .view_row and x.git != .branch or x == .block) {
         changes.wheel(a, up);
         return true;
+    };
+    if (act) |x| if (x == .terminal or x == .bar and x.bar.of == .terminal) {
+        if (!flat) terminal.wheel(a, up, m.mods);
+        return !flat;
     };
     if (act) |x| if (x == .run or x == .bar and x.bar.of == .run) {
         if (!flat) runner.scroll(a, up, @intCast(a.set.wheel));

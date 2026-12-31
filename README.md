@@ -4,7 +4,7 @@
 <p align="center">A code editor in a window of its own, with the looks of the terminal's Editz.</p>
 
 <p align="center">
-  <img alt="version 0.1.1" src="https://img.shields.io/badge/version-0.1.1-blue">
+  <img alt="version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-blue">
   <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
 </p>
@@ -60,6 +60,15 @@ git tag v0.2.0 && git push origin v0.2.0
 
 `.github/workflows/release.yml` builds it with `-Drelease`, which is what lets a copy update
 itself.
+
+## Terminal
+
+`Ctrl+J`, or the button at the bottom right, shows a shell below the code and hides it again; it
+goes on while it is hidden, and starts in the project's folder. The screen is kept by
+[libghostty](https://github.com/ghostty-org/ghostty). Keys go to the shell, but for `Ctrl+J`,
+`Ctrl+Q`, the ones that change the size of text, and those with Ctrl+Shift: `Ctrl+Shift+C` and
+`Ctrl+Shift+V` copy and paste. `Shift+PageUp` and the wheel scroll back. Where a program uses the
+mouse, hold Shift to mark text.
 
 ## The window
 
@@ -477,6 +486,6 @@ of their own.
 
 ## Not there
 
-Tree-sitter, a terminal, debugging, staging parts of a file, rows of a table that go on
+Tree-sitter, debugging, staging parts of a file, rows of a table that go on
 over several lines, scripts and widgets in notebook output, notebook kernels other
 than Python, and sorting tables.

@@ -26,6 +26,9 @@ const Program = struct {
         for ([_][]const u8{ "zer0", "gpu", "zafi", "wuffz", "zvg" }) |name| {
             mod.addImport(name, b.dependency(name, opts).module(name));
         }
+        // Of Ghostty only what a terminal knows, not the program.
+        const ghostty = b.dependency("ghostty", .{ .target = p.target, .optimize = parts });
+        mod.addImport("ghostty-vt", ghostty.module("ghostty-vt"));
         return mod;
     }
 };

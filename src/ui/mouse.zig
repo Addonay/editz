@@ -1,5 +1,6 @@
 //! What the mouse points at, clicks and drags.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const updates = @import("../update.zig");
 const links = @import("../lsp/links.zig");
 const view = @import("../preview/view.zig");
@@ -55,7 +56,7 @@ pub fn pointer(a: *App) !void {
         .carry => if (a.carry != null and a.carry.?.on) "grabbing" else "default",
         .divider => a.divideShape(a.divider),
         .run_edge => "ns-resize",
-        .run_text => "text",
+        .run_text, .terminal => "text",
         .select, .words, .lines, .page => "text",
         .block => "crosshair",
         .none => if (a.hitAt()) |act| switch (act) {
@@ -73,6 +74,11 @@ pub fn pointer(a: *App) !void {
                 .message => "text",
                 .commit, .branch, .sync, .check, .see_commit, .copy_commit, .unshallow => "pointer",
                 else => "default",
+            },
+            .terminal => |x| switch (x) {
+                .screen => "text",
+                .head => "default",
+                .close => "pointer",
             },
             .panel => |x| panel.pointer(x),
             .keys => |x| keymap.pointer(x),
@@ -173,6 +179,7 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
             const was = a.drag;
             a.drag = .none;
             if (was == .page) try view.release(a);
+            if (was == .terminal) terminal.release(a, m.mods);
             if (was == .side and a.click.x == c[0] and a.click.y == c[1]) if (act) |x| if (x == .row and x.row == 0) try a.activate(0);
             if (was == .carry) if (a.carry) |x| {
                 if (x.on) {
@@ -237,6 +244,7 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
         a.focus = .code;
         return true;
     }
+    if (a.focus == .terminal and on != .terminal and on != .bar and on != .run and on != .cmd) a.focus = .code;
     if (a.focus == .name and on != .name_field) a.unname();
     if (on != .run and on != .block) a.run.marked = .{ 0, 0 };
     if (m.button == .right and a.focus != .prompt and try menu.open(a, on)) return true;
@@ -334,6 +342,7 @@ pub fn mouseEvent(a: *App, m: term.Mouse) !bool {
         .find => |x| try search.act(a, x),
         .pick => |x| try picker.act(a, x),
         .run => |x| try runner.click(a, x, a.click.n),
+        .terminal => |x| try terminal.click(a, x, m, a.click.n),
         .replace_one => try a.replaceOne(),
         .replace_all => try a.replaceAll(),
         .close_find => {
@@ -428,6 +437,7 @@ pub fn dragging(a: *App) !void {
         .divider => panes.pullEdge(a),
         .run_edge => runner.dragEdge(a),
         .run_text => runner.dragText(a),
+        .terminal => try terminal.drag(a),
         .page => view.drag(a),
         .carry => if (a.carry) |*c| {
             const far = if (a.t.pixel_mouse) 5 * a.u() else 1;

@@ -1,48 +1,73 @@
-# A tag such as v0.2.0 becomes a release, which running copies of Editz find
-# and install. src/update.zig expects these names for the archive, the program
-# `editz` in it, and `editz 0.2.0` as the answer to --version.
-name: release
+# Every push to main is tested and built. A tag such as v0.2.0 becomes a
+# release, which running copies of Editz find and install. src/update.zig
+# expects these names for the archive, the program `editz` in it, and
+# `editz 0.2.0` as the answer to --version.
+name: build
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 permissions:
-  contents: write
+  contents: read
 
 env:
   ZIG_VERSION: "0.17.1"
+  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global
 
 jobs:
+  # Tests and the program are built side by side. A release does not wait for
+  # the tests: they run for the same commit on main.
   linux:
+    strategy:
+      matrix:
+        what: ${{ fromJSON(github.ref_type == 'tag' && '["build"]' || '["test", "build"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash -eo pipefail {0}
     steps:
       - uses: actions/checkout@v4
+      # Packages, shaders and the C libraries, which change with
+      # build.zig.zon only. A tag can read what main has kept, not what other
+      # tags have.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .zig-global
+            .zig-cache
+            zig-pkg
+            ~/zig
+          key: ${{ matrix.what }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}
+          restore-keys: ${{ matrix.what }}-${{ env.ZIG_VERSION }}-
       - name: Install Zig
         run: |
-          curl --fail --location --silent --show-error "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+          if [ ! -x ~/zig/zig ]; then
+            mkdir -p ~/zig
+            curl --fail --location --silent --show-error "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" | tar -xJ -C ~/zig --strip-components=1
+          fi
+          echo "$HOME/zig" >> "$GITHUB_PATH"
       - name: Test
+        if: matrix.what == 'test'
         run: zig build test -Doptimize=debug
       - name: Build
+        if: matrix.what == 'build'
         # Named, so that it also runs on older processors and systems.
         run: zig build -Doptimize=fast -Drelease -Dtarget=x86_64-linux-gnu.2.31
-      - name: Compare the version with the tag
-        run: test "$(zig-out/bin/editz --version)" = "editz ${GITHUB_REF_NAME#v}"
       - name: Release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test "$(zig-out/bin/editz --version)" = "editz ${GITHUB_REF_NAME#v}"
           file="editz-${GITHUB_REF_NAME#v}-x86_64-linux.tar.gz"
           tar -czf "$file" -C zig-out/bin editz
-          files=("$file")
-          # 0.1.0 looks for an archive without the version in its name.
-          if [ "$GITHUB_REF_NAME" = v0.1.1 ]; then
-            cp "$file" editz-x86_64-linux.tar.gz
-            files+=(editz-x86_64-linux.tar.gz)
-          fi
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes
+          gh release create "$GITHUB_REF_NAME" "$file" --verify-tag --generate-notes

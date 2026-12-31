@@ -1,6 +1,7 @@
 //! The window as a whole: where the parts go, tabs, the bar at the bottom and
 //! questions.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const updates = @import("../update.zig");
 const view = @import("../preview/view.zig");
 const term = @import("../screen/term.zig");
@@ -72,6 +73,12 @@ pub fn draw(a: *App) !void {
             v.map = null;
             try a.drawMap();
         }
+        if (a.shell.pane) |p| {
+            const was = a.look(p);
+            defer _ = a.look(was);
+            p.grid.open = false;
+            try a.flushGrid();
+        }
         try notebook.flush(a);
         return a.t.endFrame(null);
     }
@@ -102,7 +109,11 @@ pub fn draw(a: *App) !void {
     try a.drawView();
     if (a.cursor == null) a.cursor = field_at;
     panes.drawEdges(a, a.top);
-    if (lower > 0) runner.draw(a, .{ .x = main.x, .y = main.y + main.h - lower, .w = main.w, .h = lower });
+    if (a.shell.pane) |p| p.grid.open = false;
+    if (lower > 0) {
+        const at: Box = .{ .x = main.x, .y = main.y + main.h - lower, .w = main.w, .h = lower };
+        if (a.shell.open) terminal.draw(a, at) else runner.draw(a, at);
+    }
     try a.drawRest(main, cols, rows);
 }
 
@@ -190,6 +201,11 @@ pub fn drawRest(a: *App, main: Box, cols: i32, rows: i32) !void {
     const here = a.p;
     for (a.views.items) |v| {
         _ = a.look(v);
+        defer _ = a.look(here);
+        try a.flushGrid();
+    }
+    if (a.shell.pane) |p| {
+        _ = a.look(p);
         defer _ = a.look(here);
         try a.flushGrid();
     }
@@ -331,6 +347,8 @@ pub fn drawStatus(a: *App, b: Box) void {
     var left = b.x;
     const used = a.drawPanels(b);
     if (a.set.side_right) right -= used else left += used;
+    a.symButton(.under, right - 2, b.y, .terminal, a.shell.open, .{ .cmd = .terminal }, ">_");
+    right -= 4;
     right -= @import("../zeta/view.zig").status(a, right - 2, b.y);
     left += changes.drawBranch(a, left, b.y);
     left += runner.drawChip(a, left, b.y);

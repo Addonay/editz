@@ -1,5 +1,6 @@
 //! Projects: opening them, and finding them again as they were left.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const Io = std.Io;
 const files = @import("../project/files.zig");
 const doc_mod = @import("../text/doc.zig");
@@ -130,6 +131,7 @@ pub fn leave(a: *App) !void {
     a.changes.message.buf.clearRetainingCapacity();
     a.changes.message.cur = 0;
     runner.forget(a);
+    terminal.forget(a);
     // The background threads read the old path.
     a.hunt.forget(a.gpa);
     if (a.walker) |w| w.destroy();

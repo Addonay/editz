@@ -32,6 +32,7 @@ test {
     _ = @import("project/imports.zig");
     _ = @import("project/projects.zig");
     _ = @import("project/run.zig");
+    _ = @import("project/terminal.zig");
     _ = @import("project/watch.zig");
     _ = @import("screen/canvas.zig");
     _ = @import("screen/gfx.zig");

@@ -3,6 +3,7 @@
 //! in the files beside this one, listed at the end of `App`.
 const log = @import("../log.zig");
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const own_window = @import("window.zig");
 const links = @import("../lsp/links.zig");
 const updates = @import("../update.zig");
@@ -67,7 +68,7 @@ pub const Box = struct {
     h: i32,
 };
 
-pub const Act = union(enum) { block, home: usize, tab: usize, tab_close: usize, row: usize, side_head, side_edge, code, map, bar: BarId, item: usize, find_field, replace_field, find: search.Act, pick: picker.Act, run: runner.Act, cmd: Cmd, crease: usize, unfold: usize, replace_one, replace_all, close_find, choice: u8, panel: panel.Act, intel: intel.Act, side: Side, name_field, git: changes.Act, table: table.Act, note: notebook.Act, page: pages.Act, keys: keymap.Act, hunt: hunt.Act, menu: menu.Act, update: updates.Act, divider: panes.Edge };
+pub const Act = union(enum) { block, home: usize, tab: usize, tab_close: usize, row: usize, side_head, side_edge, code, map, bar: BarId, item: usize, find_field, replace_field, find: search.Act, pick: picker.Act, run: runner.Act, terminal: terminal.Act, cmd: Cmd, crease: usize, unfold: usize, replace_one, replace_all, close_find, choice: u8, panel: panel.Act, intel: intel.Act, side: Side, name_field, git: changes.Act, table: table.Act, note: notebook.Act, page: pages.Act, keys: keymap.Act, hunt: hunt.Act, menu: menu.Act, update: updates.Act, divider: panes.Edge };
 const Hit = struct { r: Rect, act: Act, pane: ?*panes.Pane = null };
 
 pub const Layer = struct {
@@ -116,7 +117,7 @@ pub const PromptKind = enum { close, quit, save_as, overwrite, replace, rename, 
 
 /// What a scrollbar moves. `i` is the cell of a notebook.
 pub const BarId = struct {
-    of: enum { code, code_x, table, table_x, changes, changes_x, page, page_x, note, cell_x, out_x, tree, git, settings, choices, run, keymap, hunt },
+    of: enum { code, code_x, table, table_x, changes, changes_x, page, page_x, note, cell_x, out_x, tree, git, settings, choices, run, terminal, keymap, hunt },
     i: usize = 0,
     /// The view it is in.
     pane: u32 = 0,
@@ -205,7 +206,7 @@ pub const App = struct {
     naming: ?Naming = null,
     name_in: Input = .{},
     turn: u64 = 1,
-    focus: enum { code, tree, name, git, message, find, replace, pick, prompt, settings } = .code,
+    focus: enum { code, tree, name, git, message, find, replace, pick, prompt, settings, terminal } = .code,
 
     find_in: Input = .{},
     replace_in: Input = .{},
@@ -216,6 +217,7 @@ pub const App = struct {
     hunt: hunt.State,
     home: home.State = .{},
     run: runner.State,
+    shell: terminal.State = .{},
     /// A jump that waits for the scan to get there.
     want: enum { none, first, next, prev } = .none,
     scan: []u8,
@@ -270,7 +272,7 @@ pub const App = struct {
 
     hits: std.ArrayList(Hit) = .empty,
     hover: ?Act = null,
-    drag: enum { none, select, words, lines, edge, side, map, bar, slider, divider, carry, run_edge, run_text, block, page } = .none,
+    drag: enum { none, select, words, lines, edge, side, map, bar, slider, divider, carry, run_edge, run_text, terminal, block, page } = .none,
     drag_from: Sel = .at(0),
     /// The row and the column where a block begins.
     block_from: struct { pos: usize = 0, x: isize = 0 } = .{},
@@ -405,6 +407,7 @@ pub const App = struct {
         a.keymap.deinit(a.gpa);
         a.hunt.deinit(a.gpa);
         a.run.deinit(a.gpa);
+        a.shell.deinit(a.gpa);
         a.gpa.free(a.scan);
         for ([_]*Input{ &a.find_in, &a.replace_in, &a.pick_in, &a.prompt_in, &a.name_in }) |in| in.buf.deinit(a.gpa);
         a.items.deinit(a.gpa);
@@ -539,7 +542,7 @@ pub const App = struct {
                 wait = @min(wait, 200);
             };
             if (a.store.unsaved(a.set)) wait = @min(wait, 200);
-            wait = @min(wait, @min(notebook.patience(a), @min(intel.patience(a), @min(runner.patience(a), @min(moving.patience(a), changes.patience(a))))));
+            wait = @min(wait, @min(notebook.patience(a), @min(intel.patience(a), @min(runner.patience(a), terminal.patience(a), @min(moving.patience(a), changes.patience(a))))));
             const blinks = a.set.blink and a.changes.focused and (home.blinks(a) or (a.p.grid.shown.items.len > 0 and a.focus == .code));
             if (blinks) wait = @min(wait, @as(i32, @intCast(530 - @mod(now - a.last_input, 530))) + 1);
             if (a.glide.left != 0) wait = 0;
@@ -655,6 +658,7 @@ pub const App = struct {
         }
         if (try notebook.tick(a)) changed = true;
         if (try runner.tick(a)) changed = true;
+        if (try terminal.tick(a)) changed = true;
         if (a.pics.news()) changed = true;
         if (try changes.tick(a)) changed = true;
         if (try moving.tick(a)) changed = true;

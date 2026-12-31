@@ -1,5 +1,6 @@
 //! Copying and pasting.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const term = @import("../screen/term.zig");
 const doc_mod = @import("../text/doc.zig");
 const Doc = doc_mod.Doc;
@@ -55,6 +56,7 @@ pub fn pasteText(a: *App, raw: []const u8) !void {
         },
         .prompt => return a.prompt_in.insert(a.gpa, raw),
         .settings => return panel.typed(a, raw),
+        .terminal => return terminal.pasted(a, raw),
         .tree, .git => return,
         .message => return a.changes.message.insert(a.gpa, raw),
         .code => {},

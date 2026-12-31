@@ -6,6 +6,7 @@ const ui = @import("../ui/ui.zig");
 const term = @import("../screen/term.zig");
 const canvas = @import("../screen/canvas.zig");
 const files = @import("files.zig");
+const terminal = @import("terminal.zig");
 const Doc = @import("../text/doc.zig").Doc;
 const syntax = @import("../syntax/syntax.zig");
 const App = ui.App;
@@ -265,7 +266,7 @@ fn number(s: []const u8, at: usize) [2]usize {
 const Chunk = struct { next: ?*Chunk = null, bytes: []u8 };
 
 /// A program that runs. Its thread reads what it prints.
-const Job = struct {
+pub const Job = struct {
     gpa: Allocator,
     io: std.Io,
     child: std.process.Child,
@@ -276,6 +277,8 @@ const Job = struct {
     held: std.atomic.Value(usize) = .init(0),
     quit: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
+    /// Taken from the thread, the oldest first.
+    ready: ?*Chunk = null,
     end: ?std.process.Child.Term = null,
     thread: ?std.Thread = null,
     pid: i32,
@@ -300,7 +303,7 @@ const Job = struct {
             if (fds[1].revents != 0) return;
             if (full or fds[0].revents == 0) continue;
             const n = linux.read(j.pipe, &tmp, tmp.len);
-            if (linux.errno(n) == .INTR) continue;
+            if (linux.errno(n) == .INTR or linux.errno(n) == .AGAIN) continue;
             if (linux.errno(n) != .SUCCESS or n == 0) return;
             const c = j.gpa.create(Chunk) catch return;
             c.* = .{ .bytes = j.gpa.dupe(u8, tmp[0..n]) catch return j.gpa.destroy(c) };
@@ -314,20 +317,58 @@ const Job = struct {
             if (old == null) ring(j.wake);
         }
     }
-    fn signal(j: *Job, s: linux.SIG) void {
+    /// Start a program and read `from`, which is closed at the end.
+    pub fn start(a: *App, how: std.process.SpawnOptions, from: i32) !*Job {
+        const bell = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
+        if (linux.errno(bell) != .SUCCESS) return error.SystemResources;
+        errdefer _ = linux.close(@intCast(bell));
+        const j = try a.gpa.create(Job);
+        errdefer a.gpa.destroy(j);
+        j.* = .{ .gpa = a.gpa, .io = a.io, .child = try std.process.spawn(a.io, how), .pipe = from, .bell = @intCast(bell), .wake = a.intel.client.wake, .pid = undefined };
+        j.pid = @intCast(j.child.id.?);
+        std.log.scoped(.run).info("{s} starts in {s}, process {d}", .{ how.argv[how.argv.len - 1], how.cwd.path, j.pid });
+        errdefer j.child.kill(a.io);
+        j.thread = try std.Thread.spawn(.{}, work, .{j});
+        return j;
+    }
+    /// What was printed since the last call, one piece at a time.
+    pub fn next(j: *Job) ?*Chunk {
+        if (j.ready == null) {
+            // The newest is first in what the thread leaves.
+            var c = j.head.swap(null, .acquire);
+            while (c) |x| {
+                c = x.next;
+                x.next = j.ready;
+                j.ready = x;
+            }
+        }
+        const x = j.ready orelse return null;
+        j.ready = x.next;
+        return x;
+    }
+    pub fn free(j: *Job, x: *Chunk) void {
+        _ = j.held.fetchSub(x.bytes.len, .acq_rel);
+        j.gpa.free(x.bytes);
+        j.gpa.destroy(x);
+    }
+    pub fn waiting(j: *const Job) bool {
+        return j.held.load(.acquire) > 0;
+    }
+    pub fn wait(j: *Job, ms: usize) void {
+        for (0..ms / 10) |_| {
+            if (j.done.load(.acquire)) return;
+            j.io.sleep(.fromMilliseconds(10), .awake) catch return;
+        }
+    }
+    pub fn signal(j: *Job, s: linux.SIG) void {
         if (!j.done.load(.acquire)) _ = linux.kill(-j.pid, s);
     }
-    fn destroy(j: *Job) void {
+    pub fn destroy(j: *Job) void {
         j.signal(.KILL);
         j.quit.store(true, .release);
         ring(j.bell);
         if (j.thread) |t| t.join();
-        var c = j.head.swap(null, .acquire);
-        while (c) |x| {
-            c = x.next;
-            j.gpa.free(x.bytes);
-            j.gpa.destroy(x);
-        }
+        while (j.next()) |x| j.free(x);
         _ = linux.close(j.pipe);
         _ = linux.close(j.bell);
         j.gpa.destroy(j);
@@ -505,7 +546,7 @@ pub fn again(a: *App) anyerror!void {
     for (a.docs.items) |d| if (d.path != null and d.dirty() and d.image == null and partOf(a, d)) {
         if (!try a.save(d, false)) return;
     };
-    s.open = true;
+    show(a);
     s.due = true;
     _ = try tick(a);
 }
@@ -575,23 +616,9 @@ fn spawn(a: *App) !void {
     var ends: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&ends, .{ .CLOEXEC = true })) != .SUCCESS) return error.SystemResources;
     errdefer _ = linux.close(ends[0]);
-    const bell = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
-    if (linux.errno(bell) != .SUCCESS) {
-        _ = linux.close(ends[1]);
-        return error.SystemResources;
-    }
-    errdefer _ = linux.close(@intCast(bell));
     const to: std.Io.File = .{ .handle = ends[1], .flags = .{ .nonblocking = false } };
-    const j = try a.gpa.create(Job);
-    errdefer a.gpa.destroy(j);
-    const child = std.process.spawn(a.io, .{ .argv = s.argv, .cwd = .{ .path = s.cwd }, .environ_map = &env, .stdin = .ignore, .stdout = .{ .file = to }, .stderr = .{ .file = to }, .pgid = 0 });
-    _ = linux.close(ends[1]);
-    j.* = .{ .gpa = a.gpa, .io = a.io, .child = try child, .pipe = ends[0], .bell = @intCast(bell), .wake = a.intel.client.wake, .pid = undefined };
-    j.pid = @intCast(j.child.id.?);
-    std.log.scoped(.run).info("{s} starts in {s}, process {d}", .{ s.argv[0], s.cwd, j.pid });
-    errdefer j.child.kill(a.io);
-    j.thread = try std.Thread.spawn(.{}, Job.work, .{j});
-    s.job = j;
+    defer to.close(a.io);
+    s.job = try Job.start(a, .{ .argv = s.argv, .cwd = .{ .path = s.cwd }, .environ_map = &env, .stdin = .ignore, .stdout = .{ .file = to }, .stderr = .{ .file = to }, .pgid = 0 }, ends[0]);
 }
 
 pub fn stop(a: *App) void {
@@ -622,20 +649,10 @@ pub fn tick(a: *App) !bool {
     const j = s.job orelse return false;
     var changed = false;
     const done = j.done.load(.acquire);
-    var c = j.head.swap(null, .acquire);
-    var first: ?*Chunk = null;
-    while (c) |x| {
-        c = x.next;
-        x.next = first;
-        first = x;
-    }
-    while (first) |x| {
-        first = x.next;
+    while (j.next()) |x| {
         const lost = s.out.lost;
         s.out.add(x.bytes) catch {};
-        _ = j.held.fetchSub(x.bytes.len, .acq_rel);
-        a.gpa.free(x.bytes);
-        a.gpa.destroy(x);
+        j.free(x);
         if (s.out.lost != lost) {
             s.top -|= s.out.lost - lost;
             s.marked = .{ 0, 0 };
@@ -672,7 +689,7 @@ pub fn click(a: *App, x: Act, times: usize) !void {
     const s = &a.run;
     switch (x.do) {
         .nothing => {},
-        .open => s.open = true,
+        .open => show(a),
         .close => s.open = false,
         .stop => stop(a),
         .again => try again(a),
@@ -834,8 +851,13 @@ fn end(s: *const State, w: i32, h: i32) [2]usize {
     return .{ 0, 0 };
 }
 
+/// There is one panel at the bottom, for this or for the terminal.
+pub fn show(a: *App) void {
+    terminal.hide(a);
+    a.run.open = true;
+}
 pub fn height(a: *const App, room: i32) i32 {
-    if (!a.run.open or room < 10) return 0;
+    if (!a.run.open and !a.shell.open or room < 10) return 0;
     return std.math.clamp(if (a.run.tall > 0) a.run.tall else @divFloor(room, 3), 3, room - 6);
 }
 

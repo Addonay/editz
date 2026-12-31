@@ -1,6 +1,7 @@
 //! Everything the editor can be told to do: its commands with their keys, and
 //! what each one does.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const view = @import("../preview/view.zig");
 const term = @import("../screen/term.zig");
 const files = @import("../project/files.zig");
@@ -30,7 +31,7 @@ const moving = @import("../project/moving.zig");
 const App = @import("ui.zig").App;
 const explain = @import("ui.zig").App.explain;
 
-pub const Cmd = enum { projects, settings, themes, icon_themes, language, keymap, settings_file, log, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, preview_side, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, all_bigger, all_smaller, all_normal, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, undo_move, file_history, stash, stashes, amend, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, zeta_menu, zeta_login, zeta_logout, zeta_refresh, zeta_account, zeta_privacy, zeta_provider, zeta_buffer, zeta_language, zeta_all, zeta_mode, zeta_clear, zeta_show, zeta_accept, zeta_word, zeta_line, zeta_dismiss, update, notes, reload, quit };
+pub const Cmd = enum { terminal, projects, settings, themes, icon_themes, language, keymap, settings_file, log, reopen, open, commands, save, save_as, save_all, new, close, next_tab, prev_tab, find, replace, find_next, find_prev, grep, goto, sidebar, side_flip, focus_tree, minimap, undo, redo, cut, copy, paste, select_all, select_line, add_next, add_all, cursor_up, cursor_down, line_up, line_down, duplicate, duplicate_up, delete_line, line_below, line_above, bracket, grow, shrink, comment, indent, outdent, definition, references, documentation, rename_symbol, format, suggest, signature, actions, preview, preview_side, go_back, problems, next_problem, prev_problem, servers, server_log, restart_servers, hints, bigger, smaller, normal_size, all_bigger, all_smaller, all_normal, git_panel, outline, symbols, tab_switcher, run_file, run_project, run_again, run_stop, run_panel, changes, next_change, prev_change, undo_change, undo_move, file_history, stash, stashes, amend, blame, commit, stage_all, unstage_all, branches, fetch, pull, push, new_here, folder_here, fold_all, code_fold, code_unfold, code_toggle, code_fold_all, code_unfold_all, code_fold_deep, code_unfold_deep, wrap, as_text, note_run, note_run_next, note_run_all, note_interrupt, note_restart, note_add_code, note_add_text, note_kind, note_up, note_down, note_delete, note_clear, split_right, split_down, split_left, split_up, view_left, view_right, view_up, view_down, view_next, zeta_menu, zeta_login, zeta_logout, zeta_refresh, zeta_account, zeta_privacy, zeta_provider, zeta_buffer, zeta_language, zeta_all, zeta_mode, zeta_clear, zeta_show, zeta_accept, zeta_word, zeta_line, zeta_dismiss, update, notes, reload, quit };
 
 pub const Entry = struct { cmd: Cmd, title: []const u8, keys: []const Bind };
 
@@ -151,6 +152,7 @@ pub const commands = [_]Entry{
     .{ .cmd = .run_project, .title = "Run the project", .keys = &.{ctrlShift(' ')} },
     .{ .cmd = .run_again, .title = "Run the same again", .keys = &.{} },
     .{ .cmd = .run_stop, .title = "Stop what is running", .keys = &.{} },
+    .{ .cmd = .terminal, .title = "Show or hide the terminal", .keys = &.{ctrl('j')} },
     .{ .cmd = .run_panel, .title = "Show or hide the output panel", .keys = &.{alt('r')} },
     .{ .cmd = .bigger, .title = "Make code bigger", .keys = &.{ alt('='), ctrl('=') } },
     .{ .cmd = .smaller, .title = "Make code smaller", .keys = &.{ alt('-'), ctrl('-') } },
@@ -284,8 +286,9 @@ pub fn command(a: *App, c: Cmd) anyerror!void {
         .run_project => return if (runner.canRun(a, true) or a.doc() == null) runner.start(a, true) else a.command(.signature),
         .run_again => return runner.again(a),
         .run_stop => return if (a.run.job != null) runner.stop(a) else a.say(false, "Nothing is running", .{}),
+        .terminal => return terminal.toggle(a),
         .run_panel => {
-            a.run.open = !a.run.open;
+            if (a.run.open) a.run.open = false else runner.show(a);
             return;
         },
         .projects => return a.openPicker(.projects),

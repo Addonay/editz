@@ -1,5 +1,6 @@
 //! What typing does, and answers to questions.
 const std = @import("std");
+const terminal = @import("../project/terminal.zig");
 const term = @import("../screen/term.zig");
 const doc_mod = @import("../text/doc.zig");
 const folding = @import("../text/rows.zig");
@@ -107,6 +108,7 @@ pub fn typed(a: *App, s: []const u8) !void {
             try picker.query(a);
         },
         .settings => try panel.typed(a, s),
+        .terminal => terminal.typed(a, s),
         .prompt => if (a.hasField()) try a.prompt_in.insert(a.gpa, s) else try a.answer(std.ascii.toLower(s[0])),
         .git, .message => try changes.typed(a, s),
         .tree => {
@@ -227,6 +229,7 @@ pub fn answer(a: *App, c: u8) !void {
 pub fn press(a: *App, code: u21, mods: term.Mods) !void {
     if (a.menu.isOpen()) return menu.press(a, code);
     if (a.focus == .settings) return panel.press(a, code, mods);
+    if (a.focus == .terminal) return terminal.press(a, code, mods);
     if (a.focus == .name) switch (code) {
         key.escape => return a.unname(),
         key.enter => {
@@ -434,7 +437,7 @@ pub fn escape(a: *App) void {
             a.focus = .code;
         },
         .tree, .git, .message => a.focus = .code,
-        .settings => {},
+        .settings, .terminal => {},
         .find, .replace => {
             a.p.find_open = false;
             a.focus = .code;

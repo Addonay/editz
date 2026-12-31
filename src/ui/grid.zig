@@ -78,7 +78,7 @@ pub fn closeGrid(a: *App) void {
 
 pub fn flushGrid(a: *App) !void {
     const g = &a.p.grid;
-    const rows: usize = if (g.open and a.doc() != null) @intCast(g.rows) else 0;
+    const rows: usize = if (g.open and (a.p.slot == 0 or a.doc() != null)) @intCast(g.rows) else 0;
     if (a.force or g.at[0] != a.p.text.x or g.at[1] != a.p.text.y) {
         for (g.shown.items, 0..) |id, y| if (id != 0) try a.t.unplace(id, @intCast(y + 1));
         g.shown.clearRetainingCapacity();
