@@ -873,7 +873,7 @@ pub fn draw(a: *App, list: Box) void {
     st.top = @min(st.top, rows.len -| h);
     st.seen = .{ rows.len, h };
     if (rows.len == 0) _ = a.put(x, list.y, w, f.faint, "Nothing has changed");
-    a.openList(.{ .x = list.x, .y = list.y, .w = list.w, .h = @intCast(h) }, st.slip);
+    a.openList(.{ .x = list.x, .y = list.y, .w = list.w, .h = @intCast(h) }, st.slip, 0);
     for (st.top..@min(rows.len, st.top + h + 1), 0..) |i, n| {
         const line: Box = .{ .x = list.x, .y = list.y + @as(i32, @intCast(n)), .w = list.w, .h = 1 };
         const p = a.toEdge(line);

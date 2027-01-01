@@ -26,13 +26,13 @@ TRACE = '''        @memcpy(t.front, t.back);
             for (0..t.rows) |y| {
                 for (t.front[y * t.cols ..][0..t.cols], 0..) |plain_cell, x| {
                     const l = &t.list;
-                    const in = l.shown and x >= l.x and y >= l.y and x - @as(usize, @intCast(l.x)) < l.cols and y - @as(usize, @intCast(l.y)) + 1 < l.rows;
+                    const in = l.shown and x >= l.x and y >= l.y and x - @as(usize, @intCast(l.x)) + 1 < l.cols and y - @as(usize, @intCast(l.y)) + 1 < l.rows;
                     const c = if (in) l.cells.items[(y - @as(usize, @intCast(l.y))) * l.cols + x - @as(usize, @intCast(l.x))] else plain_cell;
                     if (c.cp != 0) try w.printUnicodeCodepoint(c.cp);
                 }
                 try w.writeByte('\\n');
             }
-            if (t.list.shown) try w.print("slip={d:.0}\\n", .{t.list.slip});
+            if (t.list.shown) try w.print("slip={d:.0}\\nslide={d:.0}\\n", .{ t.list.slip, t.list.slide });
             for (a.views.items) |v| if (v.grid.open) for (0..@intCast(v.grid.rows)) |y| {
                 const n: usize = @intCast(v.grid.cols);
                 for (v.grid.cells.items[y * n ..][0..n]) |c| if (c.cp != 0) try w.printUnicodeCodepoint(c.cp);

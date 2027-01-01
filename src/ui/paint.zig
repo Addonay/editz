@@ -24,7 +24,7 @@ pub fn shape(a: *App, l: LayerName, r: Rect, radii: [4]f32, color: Color) void {
 }
 
 pub fn px(a: *const App, b: Box) Rect {
-    const m: Metrics = if (a.in_grid) a.p.text else .{ .y = if (a.t.list.open) -a.t.list.slip else 0, .cw = a.t.cw, .ch = a.t.ch };
+    const m: Metrics = if (a.in_grid) a.p.text else .{ .x = if (a.t.list.open and a.t.list.across) -a.t.list.slide else 0, .y = if (a.t.list.open) -a.t.list.slip else 0, .cw = a.t.cw, .ch = a.t.ch };
     var r: Rect = .{
         .x = m.x + @as(f32, @floatFromInt(b.x)) * m.cw,
         .y = m.y + @as(f32, @floatFromInt(b.y)) * m.ch,

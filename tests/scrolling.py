@@ -71,6 +71,52 @@ class Scrolling(Harness):
         self.click(100, round((row + 0.5) * high - slip) + 3, seconds=0.5)
         self.until(lambda: f"this is {int(name)}\n".encode() in re.sub(rb" +\n", b"\n", self.screen()), f"{name} was not opened")
 
+    def test_the_sidebar_moves_sideways(self):
+        deep = "/".join(f"level{i}" for i in range(12))
+        self.files = {f"{deep}/bottom.txt": "the deepest\n", "z.txt": "z\n"}
+        self.start("text", side_open=True)
+        self.assertNotIn(b"slide=1", self.screen())
+        # With the keyboard, every level comes into view.
+        self.key(b"\x1b[101;3u", 0.3)  # Alt+E
+        self.key(b"\x1b[H", 0.3)
+        self.key(b"l", 0.3)  # To "level0".
+        for i in range(12):
+            self.until(lambda: f"level{i}".encode() in self.screen(), f"level{i} is not in view")
+            self.key(b"\x1b[C", 0.3)
+            self.key(b"\x1b[B", 0.3)
+        self.until(lambda: b"bottom.txt" in self.screen(), "the deepest file is not in view")
+        column = lambda name: next(l.index(name) for l in self.screen().decode().split("\n") if name in l)
+        # Each level is as far in as the one before it.
+        self.assertEqual({column(f"level{i + 1}") - column(f"level{i}") for i in range(9, 11)}, {3})
+        # With a sideways wheel, back to the start and to the end.
+        self.output = b""
+        self.click(100, 200, button=6, seconds=0.6)
+        self.assertGreater(len(set(self.moves(b"slide"))), 1)
+        self.x("click", "--repeat", 30, "--delay", 5, 6)
+        self.until(lambda: b"level0" in self.screen() and b"z.txt" in self.screen(), "it did not get back")
+        self.until(lambda: self.moves(b"slide")[-1] == 0, "it does not stop at the start")
+        self.assertNotIn(b"bottom.txt", self.screen())
+        self.x("click", "--repeat", 30, "--delay", 5, 7)
+        self.until(lambda: b"bottom.txt" in self.screen(), "it did not get to the end")
+        # Shift and the wheel do the same.
+        self.x("keydown", "Shift_L")
+        self.x("click", "--repeat", 30, "--delay", 5, 4)
+        self.x("keyup", "Shift_L")
+        self.until(lambda: b"level0" in self.screen(), "Shift and the wheel did nothing")
+        # So does the bar at the bottom.
+        self.read(0.4)
+        found = False
+        for y in range(974, 940, -3):
+            self.x("mousemove", "--window", self.win, 40, y, "mousedown", 1)
+            self.x("mousemove", "--window", self.win, 120, y)
+            self.x("mousemove", "--window", self.win, 400, y)
+            self.read(0.2)
+            found = b"bottom.txt" in self.screen()
+            self.x("mouseup", 1)
+            if found:
+                break
+        self.assertTrue(found, "the bar did nothing")
+
     def moves(self, what):
         """How far it was moved in the pictures since the last event."""
         return [int(x) for x in re.findall(what + rb"=(\d+)", self.output)]

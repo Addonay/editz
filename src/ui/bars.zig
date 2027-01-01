@@ -30,7 +30,7 @@ pub fn addBar(a: *App, id: BarId, track: Rect, across: bool, value: usize, max: 
 }
 /// The same for what can stop between two of them.
 pub fn addBarAt(a: *App, id0: BarId, track: Rect, across: bool, value: f32, max: usize, share: f32) void {
-    const always = id0.of == .tree or id0.of == .git;
+    const always = id0.of == .tree or id0.of == .tree_x or id0.of == .git;
     var id = id0;
     if (a.drawing) |v| id.pane = v.slot;
     if (max == 0 or (!a.set.scrollbar and !always)) return;
@@ -101,6 +101,7 @@ pub fn pullBar(a: *App) void {
     const n: usize = @intFromFloat(v);
     switch (b.id.of) {
         .tree, .git => _ = a.scrollList(@floatCast(v)),
+        .tree_x => _ = a.crossList(@floatCast(whole)),
         .run => {
             a.run.top = n;
             a.run.skip = 0;
@@ -172,7 +173,7 @@ pub const Glide = struct {
     /// Parts of a pixel, for what counts in whole ones.
     rest: f32 = 0,
 
-    const Of = enum { view, view_x, settings, settings_nav, choices, pick, keymap, hunt, side };
+    const Of = enum { view, view_x, settings, settings_nav, choices, pick, keymap, hunt, side, side_x };
 };
 
 /// Scroll by so many pixels, not at once but fast at first and then slower.
@@ -208,6 +209,7 @@ fn move(a: *App, of: Glide.Of, px: f32) bool {
         .keymap => a.keymap.y += px,
         .hunt => a.hunt.y += px,
         .side => return a.slideList(px),
+        .side_x => return a.crossList(a.row_left + px),
         .pick => a.pick.y = @max(a.pick.y + px, 0),
         .view => {
             const d = a.file() orelse return false;
@@ -296,7 +298,7 @@ fn onSide(a: *const App, act: ?Act) bool {
     const x = act orelse return false;
     return switch (x) {
         .row, .side_head => true,
-        .bar => |b| b.of == .tree or b.of == .git,
+        .bar => |b| b.of == .tree or b.of == .tree_x or b.of == .git,
         .git => |g| a.side == .git and g != .view_row and g != .hunk and g != .branch,
         .block => a.side == .git,
         else => false,
@@ -307,7 +309,10 @@ fn smooth(a: *App, m: term.Mouse, act: ?Act) ?Glide.Of {
     if (!m.mods.none() or !a.g.ready(a)) return null;
     if (a.focus == .settings) return settingsAt(a);
     if (a.focus == .pick) return .pick;
-    if (a.changes.card == null and onSide(a, act)) return .side;
+    if (a.changes.card == null and onSide(a, act)) {
+        if (m.kind != .wheel_left and m.kind != .wheel_right) return .side;
+        return if (a.side == .files) .side_x else null;
+    }
     const d = a.file() orelse return null;
     if (act) |x| if (x == .keys or x == .bar and x.bar.of == .keymap) return .keymap;
     if (act) |x| if (x == .hunt or x == .bar and x.bar.of == .hunt) return .hunt;
@@ -376,6 +381,11 @@ pub fn wheel(a: *App, m: term.Mouse, act: ?Act) bool {
     // Sideways, where something can be wider than its place.
     const flat = m.kind == .wheel_left or m.kind == .wheel_right;
     if (flat and a.focus == .pick) return false;
+    if ((flat or m.mods.shift) and a.focus != .pick and a.side == .files and onSide(a, act)) {
+        const by = 6 * a.t.cw;
+        push(a, .side_x, if (up) -by else by, 60);
+        return true;
+    }
     if (flat) if (act) |x| switch (x) {
         .row, .side_head, .git, .block, .tab, .item => if (x != .git or x.git != .view_row) return false,
         else => {},

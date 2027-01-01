@@ -365,6 +365,10 @@ pub const Screen = struct {
         rows: usize = 0,
         /// How many pixels of the first row are out of view.
         slip: f32 = 0,
+        /// How many pixels of the first column are.
+        slide: f32 = 0,
+        /// What is drawn now moves sideways with the text.
+        across: bool = false,
         clip: canvas.Rect = canvas.everywhere,
         /// There is one in this frame.
         shown: bool = false,
@@ -374,14 +378,15 @@ pub const Screen = struct {
         cursor: bool = false,
     };
     /// Until `closeList`, cells are those of a list in place of the window's.
-    /// They keep their numbers, and there is one more row below.
-    pub fn openList(t: *Screen, x: i32, y: i32, cols: i32, rows: i32, slip: f32, clip: canvas.Rect) !void {
+    /// They keep their numbers, and there is one more row below and one
+    /// more column at the right.
+    pub fn openList(t: *Screen, x: i32, y: i32, cols: i32, rows: i32, slip: f32, slide: f32, clip: canvas.Rect) !void {
         const l = &t.list;
-        const w: usize = @intCast(@max(cols, 0));
+        const w: usize = @intCast(@max(cols + 1, 0));
         const h: usize = @intCast(@max(rows + 1, 0));
         l.cells.clearRetainingCapacity();
         try l.cells.appendNTimes(t.gpa, .{}, w * h);
-        l.* = .{ .cells = l.cells, .x = x, .y = y, .cols = w, .rows = h, .slip = @round(slip), .clip = clip, .shown = true, .open = true };
+        l.* = .{ .cells = l.cells, .x = x, .y = y, .cols = w, .rows = h, .slip = @round(slip), .slide = @round(slide), .clip = clip, .shown = true, .open = true };
     }
     pub fn closeList(t: *Screen, cursor: bool) void {
         t.list.open = false;
@@ -412,7 +417,7 @@ pub const Screen = struct {
     pub fn endFrame(t: *Screen, cursor: ?[2]i32) !void {
         @memcpy(t.front, t.back);
         t.cursor = cursor;
-        if (cursor) |c| t.caret = .{ .x = f(c[0]) * t.cw, .y = f(c[1]) * t.ch - t.slipped(), .w = 1, .h = t.ch };
+        if (cursor) |c| t.caret = .{ .x = f(c[0]) * t.cw - t.slid(), .y = f(c[1]) * t.ch - t.slipped(), .w = 1, .h = t.ch };
         t.window.setTextInput(.{ .caret = if (t.caret) |c| .{
             .x = c.x / t.scale,
             .y = (c.y + t.top()) / t.scale,
@@ -693,6 +698,11 @@ pub const Screen = struct {
         return if (t.list.shown and t.list.cursor) t.list.slip else 0;
     }
 
+    /// How far the cursor is left of its place.
+    fn slid(t: *const Screen) f32 {
+        return if (t.list.shown and t.list.cursor) t.list.slide else 0;
+    }
+
     fn listTexts(t: *Screen, y0: f32, k: f32) !void {
         const l = &t.list;
         if (!l.shown) return;
@@ -700,7 +710,7 @@ pub const Screen = struct {
         try t.paint.keep(l.clip, y0, k);
         defer t.paint.resetClip();
         const at: ?[2]i32 = if (t.cursor) |at| if (l.cursor) .{ at[0] - l.x, at[1] - l.y } else null else null;
-        const x = try t.rowsOf(l.cells.items, l.cols, l.rows, f(l.x) * t.cw, f(l.y) * t.ch - l.slip, at, y0, k);
+        const x = try t.rowsOf(l.cells.items, l.cols, l.rows, f(l.x) * t.cw - l.slide, f(l.y) * t.ch - l.slip, at, y0, k);
         if (at != null) try t.drawCursor(x, y0, k);
     }
     fn texts(t: *Screen, y0: f32, k: f32) !void {
@@ -771,7 +781,7 @@ pub const Screen = struct {
         t.drawn_blink = t.blinkOn();
         if (!t.drawn_blink) return;
         const thick = @max(@round(size / 9), 1);
-        const px: canvas.Rect = .{ .x = cursor_x orelse f(at[0]) * t.cw, .y = @round(f(at[1]) * t.ch - t.slipped()) + y0, .w = t.cw, .h = @floor(t.ch) };
+        const px: canvas.Rect = .{ .x = cursor_x orelse f(at[0]) * t.cw - t.slid(), .y = @round(f(at[1]) * t.ch - t.slipped()) + y0, .w = t.cw, .h = @floor(t.ch) };
         const r: canvas.Rect = switch (t.cursor_shape) {
             1, 2 => px,
             3, 4 => .{ .x = px.x, .y = px.bottom() - 2 * thick, .w = px.w, .h = thick },

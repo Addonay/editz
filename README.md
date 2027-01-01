@@ -4,7 +4,7 @@
 <p align="center">A code editor in a window of its own, with the looks of the terminal's Editz.</p>
 
 <p align="center">
-  <img alt="version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-blue">
+  <img alt="version 0.3.4" src="https://img.shields.io/badge/version-0.3.4-blue">
   <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey">
 </p>
@@ -189,7 +189,7 @@ in the sidebar opens it in a tab with an italic name that the next one takes ove
 or a double click keeps it.
 
 Every view scrolls with the wheel or a touchpad. What is wider than its place
-(code, diffs, tables, notebook cells and their outputs) also moves sideways: with a
+(code, diffs, tables, the files in the sidebar, notebook cells and their outputs) also moves sideways: with a
 sideways wheel or touchpad, `Shift` and the wheel, or the bar at its bottom. All
 scrollbars can be dragged.
 

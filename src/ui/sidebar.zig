@@ -36,7 +36,6 @@ pub fn drawSide(a: *App, b: Box) void {
         return;
     }
     if (a.tree.rows.len > 0) drawHead(a, .{ .x = b.x, .y = b.y, .w = headRoom(a, b), .h = 1 });
-    const h: usize = @intCast(@max(list.h, 1));
     const rows = a.tree.rows.len;
     // Where a name is being typed: an extra row, or over the old name.
     var typing: ?usize = null;
@@ -58,6 +57,11 @@ pub fn drawSide(a: *App, b: Box) void {
     }
     if (typing == null) extra = false;
     const n = rows + @intFromBool(extra);
+    // One column is free at each side, and a name being typed has some room.
+    const wide = @max(a.tree.width(step(a)), if (typing != null) (depth + 1) * step(a) + @max(term.width(a.name_in.buf.items) + 1, 16) else 0) + 2;
+    a.row_past = @as(f32, @floatFromInt(@max(wide - list.w, 0))) * a.t.cw;
+    // The last row can go above the bar at the bottom.
+    const h: usize = @intCast(@max(list.h - @intFromBool(a.row_past > 0), 1));
     if (!a.saw_row or (typing != null and !a.naming.?.seen)) {
         // Nothing is selected when the row is past the end.
         const at = typing orelse if (a.row < rows) a.row else a.row_top;
@@ -69,6 +73,12 @@ pub fn drawSide(a: *App, b: Box) void {
             a.row_top = at + 1 - h;
             a.row_slip = 0;
         }
+        if (typing != null) {
+            revealAcross(a, list, depth, 16);
+        } else if (at > 0 and at < rows and at == a.row) {
+            const x = a.tree.rows[at];
+            revealAcross(a, list, x.depth, term.width(x.name));
+        }
         a.saw_row = true;
         if (a.naming) |*q| q.seen = true;
     }
@@ -76,9 +86,10 @@ pub fn drawSide(a: *App, b: Box) void {
     if (a.row_top < 1 or a.row_top >= n -| h) a.row_slip = 0;
     a.row_top = @max(@min(a.row_top, n -| h), 1);
     a.row_seen = .{ n -| 1, h };
-    a.openList(list, a.row_slip);
+    a.row_left = std.math.clamp(a.row_left, 0, a.row_past);
+    a.openList(list, a.row_slip, a.row_left - @as(f32, @floatFromInt(passed(a))) * a.t.cw);
     const open: ?[]const u8 = if (a.file()) |d| d.path else null;
-    for (a.row_top..@min(n, a.row_top + h + 1), 0..) |v, y| {
+    for (a.row_top..@min(n, a.row_top + @as(usize, @intCast(@max(list.h, 0))) + 1), 0..) |v, y| {
         const line: Box = .{ .x = list.x, .y = list.y + @as(i32, @intCast(y)), .w = list.w, .h = 1 };
         const p = a.toEdge(line);
         if (typing == v) {
@@ -92,8 +103,12 @@ pub fn drawSide(a: *App, b: Box) void {
         const current = open != null and std.mem.eql(u8, open.?, e.path);
         if (current) a.shape(.tree, if (focused and i == a.row) a.px(line) else p, corners(a, line), a.th.active) else if (a.hovered(.{ .row = i })) a.shape(.tree, p, corners(a, line), a.th.hover);
         if (focused and i == a.row) a.ring(line, if (current) a.th.active else if (a.hovered(.{ .row = i })) a.th.hover else a.th.card);
-        var x = a.indentRow(line, e.depth);
-        const end = line.x + line.w - 1;
+        a.hit(line, .{ .row = i });
+        a.t.list.across = true;
+        defer a.t.list.across = false;
+        var x = indentRow(a, line, e.depth);
+        // Names are only cut short while nothing has moved.
+        const end = if (a.row_left > 0) x + step(a) + term.width(e.name) else line.x + line.w - 1;
         if (a.showIcons()) {
             a.icon(.tree, x, line.y, e.name, if (e.dir) e.open else null, e.quiet);
             x += 3;
@@ -106,19 +121,25 @@ pub fn drawSide(a: *App, b: Box) void {
         } else false;
         const bad = if (e.dir) 0 else intel.worst(a, e.path);
         _ = a.put(x, line.y, end - x, if (bad > 0) intel.levelColor(a, bad) else if (changed) a.th.warn else if (changes.nameColor(a, e.path, e.dir)) |q| q else if (current) a.th.fg else if (e.quiet) a.th.tree.ignored else a.th.tree.name, e.name);
-        a.hit(line, .{ .row = i });
     }
     a.closeList();
     a.sideEdge(b);
     a.sideBar(.tree, list, a.row_top - 1, a.row_slip, n -| 1, h);
+    if (a.row_past > 0) {
+        // Between the edge that resizes the sidebar and the other bar.
+        const area = a.px(.{ .x = list.x + 1, .y = list.y + list.h - 1, .w = list.w - 2, .h = 1 });
+        const thick = if (a.t.graphics) 6 * a.u() else area.h;
+        a.addBarAt(.{ .of = .tree_x }, .{ .x = area.x, .y = area.bottom() - thick, .w = area.w, .h = thick }, true, a.row_left, @intFromFloat(@ceil(a.row_past)), @as(f32, @floatFromInt(list.w)) / @as(f32, @floatFromInt(wide)));
+    }
 }
 
 /// What is drawn until `closeList` is in rows that are `slip` pixels above
 /// their places and only show in `list`. One more row than fits can be drawn.
-pub fn openList(a: *App, list: Box, slip: f32) void {
+/// Text is `slide` pixels further left, and so is the rest while `across`.
+pub fn openList(a: *App, list: Box, slip: f32, slide: f32) void {
     a.side_list = a.px(list);
     const clip = a.toEdge(list);
-    a.t.openList(list.x, list.y, list.w, list.h, slip, clip) catch return;
+    a.t.openList(list.x, list.y, list.w, list.h, slip, slide, clip) catch return;
     a.bounds = clip;
     a.outside = a.cursor;
     a.cursor = null;
@@ -161,6 +182,24 @@ pub fn scrollList(a: *App, to: f32) bool {
     };
     return at == to;
 }
+/// Put so many pixels of the rows left of the sidebar. False at the ends.
+pub fn crossList(a: *App, to: f32) bool {
+    a.row_left = std.math.clamp(to, 0, a.row_past);
+    return a.row_left == to;
+}
+/// Whole columns of that.
+fn passed(a: *const App) i32 {
+    // Many small steps add up to a little less than whole columns.
+    return @intFromFloat(@floor(a.row_left / a.t.cw + 0.002));
+}
+/// Bring a name this far in into view, or its beginning if it is too long.
+fn revealAcross(a: *App, list: Box, depth: u16, n: i32) void {
+    const cw = a.t.cw;
+    const start = @as(i32, depth) * step(a);
+    a.row_left = @max(a.row_left, @as(f32, @floatFromInt(start + step(a) + n + 2 - list.w)) * cw);
+    // The level above it shows, too.
+    a.row_left = @min(a.row_left, @as(f32, @floatFromInt(@max(start - step(a), 0))) * cw);
+}
 /// The columns of the first row that the window's buttons leave.
 fn headRoom(a: *const App, b: Box) i32 {
     return if (b.x + b.w >= a.t.cols) @max(b.w - a.t.taken(), 2) else b.w;
@@ -200,8 +239,8 @@ fn step(a: *const App) i32 {
     return if (a.showIcons()) 3 else 2;
 }
 /// Where the contents of a row start.
-pub fn indentRow(a: *App, line: Box, depth: u16) i32 {
-    return line.x + 1 + @min(@as(i32, depth) * step(a), @divFloor(line.w, 2));
+fn indentRow(a: *const App, line: Box, depth: u16) i32 {
+    return line.x + 1 + @as(i32, depth) * step(a) - passed(a);
 }
 
 fn roundness(a: *App) f32 {
@@ -246,14 +285,16 @@ pub fn ring(a: *App, line: Box, inside: Color) void {
 pub fn drawName(a: *App, line: Box, depth: u16) void {
     const s = std.mem.trim(u8, a.name_in.buf.items, " ");
     const dir = a.naming.?.dir or std.mem.endsWith(u8, s, "/");
-    var x = a.indentRow(line, depth);
     a.ring(line, a.th.card);
+    a.hit(line, .name_field);
+    a.t.list.across = true;
+    defer a.t.list.across = false;
+    var x = indentRow(a, line, depth);
     if (a.showIcons()) {
         a.icon(.tree, x, line.y, std.fs.path.basename(s), if (dir) false else null, false);
         x += 3;
     } else x += 2;
     a.fieldText(.tree, .{ .x = x, .y = line.y, .w = line.x + line.w - x - 1, .h = 1 }, &a.name_in, true);
-    a.hit(line, .name_field);
 }
 
 pub fn sideEdge(a: *App, b: Box) void {

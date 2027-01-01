@@ -1,7 +1,7 @@
 .{
     .name = .editz_gui,
     .fingerprint = 0x217356952983e45e,
-    .version = "0.3.3",
+    .version = "0.3.4",
     .minimum_zig_version = "0.17.1",
     .paths = .{ "src", "assets", "build.zig", "build.zig.zon", "README.md", "tests", "test_runner.zig" },
     .dependencies = .{
@@ -10,8 +10,8 @@
             .hash = "gpu-0.1.0-ZvSp6VuDKACKQ-RYPR0hNdNwTMIkJXUOpfaanyx0pl_z",
         },
         .zafi = .{
-            .url = "git+https://github.com/Addonay/zafi.git?ref=v0.6.1#34e00a9f9de79b49653d1742668ecc666506ca94",
-            .hash = "zafi-0.6.1-gvFdNlmcGgCGGVhMpF2xUqsCJBArd8edNffGqhvZtfU3",
+            .url = "git+https://github.com/Addonay/zafi.git?ref=v0.6.2#97ee0f0853882ad1b8565afffbdb86249b137e03",
+            .hash = "zafi-0.6.2-gvFdNoOcGgDMsVF6ssLu7GBqTN8BkR_vTWpHwbUxl9hp",
         },
         .wuffz = .{
             .url = "git+https://github.com/Addonay/wuffz.git?ref=v0.1.0#daf472979a2a12b5749ac833c21fde1cb6c0feba",

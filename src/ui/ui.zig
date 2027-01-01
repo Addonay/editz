@@ -155,7 +155,7 @@ pub const PromptKind = enum { close, quit, save_as, overwrite, replace, rename, 
 
 /// What a scrollbar moves. `i` is the cell of a notebook.
 pub const BarId = struct {
-    of: enum { code, code_x, table, table_x, changes, changes_x, page, page_x, note, cell_x, out_x, tree, git, settings, choices, run, terminal, keymap, hunt },
+    of: enum { code, code_x, table, table_x, changes, changes_x, page, page_x, note, cell_x, out_x, tree, tree_x, git, settings, choices, run, terminal, keymap, hunt },
     i: usize = 0,
     /// The view it is in.
     pane: u32 = 0,
@@ -236,6 +236,9 @@ pub const App = struct {
     row_top: usize = 0,
     /// How many pixels of that row are out of view.
     row_slip: f32 = 0,
+    /// How many pixels of the rows are left of the sidebar, and how many can be.
+    row_left: f32 = 0,
+    row_past: f32 = 0,
     /// How many rows there are below the first, and how many have room.
     row_seen: [2]usize = .{ 0, 0 },
     /// Where the list in the sidebar is.
@@ -1015,7 +1018,7 @@ pub const App = struct {
     pub const closeList = @import("sidebar.zig").closeList;
     pub const slideList = @import("sidebar.zig").slideList;
     pub const scrollList = @import("sidebar.zig").scrollList;
-    pub const indentRow = @import("sidebar.zig").indentRow;
+    pub const crossList = @import("sidebar.zig").crossList;
     pub const ring = @import("sidebar.zig").ring;
     pub const corners = @import("sidebar.zig").corners;
     pub const drawName = @import("sidebar.zig").drawName;

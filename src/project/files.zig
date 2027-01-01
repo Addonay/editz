@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const Finder = @import("../text/finder.zig").Finder;
 const Query = @import("../text/finder.zig").Query;
 const text = @import("../text/text.zig");
+const term = @import("../screen/term.zig");
 
 const skip = [_][]const u8{ ".git", ".hg", ".svn", ".jj", ".zig-cache", "zig-cache", "zig-out", "node_modules", "target", "__pycache__", ".venv", "venv", ".next", ".turbo", ".cache", ".mypy_cache", ".pytest_cache", ".gradle", ".idea", "dist-newstyle" };
 
@@ -36,6 +37,8 @@ pub const Tree = struct {
     hidden: bool = true,
     /// Whether the root itself, the first row, is closed.
     folded: bool = false,
+    /// What `width` found for these rows.
+    measured: ?struct { step: i32, wide: i32 } = null,
 
     pub fn init(gpa: Allocator, io: Io, root: []const u8) Tree {
         return .{ .gpa = gpa, .io = io, .root = root, .arena = .init(gpa) };
@@ -73,6 +76,16 @@ pub const Tree = struct {
         }
     }
 
+    /// The columns that the widest row below the first takes, when each level
+    /// is `step` further in and a picture as wide as that is before the name.
+    pub fn width(t: *Tree, step: i32) i32 {
+        if (t.measured) |m| if (m.step == step) return m.wide;
+        var wide: i32 = 0;
+        for (t.rows[@min(1, t.rows.len)..]) |r| wide = @max(wide, (@as(i32, r.depth) + 1) * step + term.width(r.name));
+        t.measured = .{ .step = step, .wide = wide };
+        return wide;
+    }
+
     /// Read the open folders again. True when something looks different.
     pub fn refresh(t: *Tree) !bool {
         var arena: std.heap.ArenaAllocator = .init(t.gpa);
@@ -95,6 +108,7 @@ pub const Tree = struct {
         t.arena.deinit();
         t.arena = arena;
         t.rows = rows.items;
+        t.measured = null;
         t.hash = hash;
         return true;
     }
@@ -568,6 +582,14 @@ test "tree, walker and grep" {
     _ = try t.refresh();
     try std.testing.expectEqual(6, t.rows.len);
     try std.testing.expectEqual(3, t.rows[4].depth);
+    // "a.txt" is the furthest in, but "node_modules" is longer.
+    try std.testing.expectEqual(4 * 4 + 5, t.width(4));
+    try std.testing.expectEqual(2 * 2 + 12, t.width(2));
+    try t.setOpen(root, false);
+    _ = try t.refresh();
+    try std.testing.expectEqual(0, t.width(3));
+    try t.setOpen(root, true);
+    _ = try t.refresh();
 
     const w = try Walker.start(gpa, io, root);
     defer w.destroy();

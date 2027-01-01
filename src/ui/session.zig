@@ -149,6 +149,7 @@ pub fn leave(a: *App) !void {
     a.row = 0;
     a.row_top = 0;
     a.row_slip = 0;
+    a.row_left = 0;
     a.focus = .code;
     a.p.find_open = false;
     _ = try a.tree.refresh();
